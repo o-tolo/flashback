@@ -63,7 +63,7 @@ def test_sync_uuid_desconocido_importa_manual(client, session, settings):
         "id": "55555555-5555-5555-5555-555555555555",
         "type": "mcq", "chunk_id": None,
         "statement": "Pregunta manual", "answer": "42",
-        "distractors": ["1", "2"], "explanation": "",
+        "distractors": ["1", "2", "3"], "explanation": "",
     })
     head, _, _ = text.split("---", 2)[0], None, None
     body = text.split("---", 2)[2]

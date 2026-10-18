@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..config import Settings
@@ -90,15 +91,21 @@ def result(
     settings: Settings = Depends(get_settings),
     embedder: EmbeddingClient = Depends(get_embedder),
 ):
+    session.execute(text("BEGIN IMMEDIATE"))
     job = session.get(Job, job_id)
     if job is None:
         raise HTTPException(404, "trabajo inexistente")
     if job.status == "done":
         return {"status": "already_done"}  # resultado tardío duplicado: no-op
+    if job.invalidated_at is not None:
+        raise HTTPException(409, "origen del trabajo retirado o modificado; resultado no aplicable")
     try:
         outcome = process_result(session, job, body.result, settings, embedder)
     except ResultValidationError as exc:
+        session.rollback()
+        job = session.get(Job, job_id)
         job.status = "failed"
+        job.lease_expires_at = None
         job.error = f"resultado inválido: {exc}"
         session.commit()
         raise HTTPException(422, str(exc))

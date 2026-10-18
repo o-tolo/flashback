@@ -65,6 +65,7 @@ class CourseTag(Base):
 
 MATERIAL_TYPES = ("note", "exercise", "exam")
 MATERIAL_SUBDIRS = {"note": "apuntes", "exercise": "ejercicios", "exam": "pruebas"}
+CHUNKER_VERSION = 2
 
 
 class Document(TimestampMixin, Base):
@@ -79,6 +80,10 @@ class Document(TimestampMixin, Base):
     material_type: Mapped[str] = mapped_column(String, default="note")
     language: Mapped[str] = mapped_column(String(2), default="es")
     content_hash: Mapped[str] = mapped_column(String(64))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    projection_dirty: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    projection_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    chunker_version: Mapped[int] = mapped_column(Integer, default=CHUNKER_VERSION, server_default="1")
 
     course: Mapped[Course] = relationship()
     chunks: Mapped[list["DocumentChunk"]] = relationship(
@@ -100,6 +105,7 @@ class DocumentChunk(TimestampMixin, Base):
     content: Mapped[str] = mapped_column(Text)
     content_hash: Mapped[str] = mapped_column(String(64))
     embedded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     document: Mapped[Document] = relationship(back_populates="chunks")
 
@@ -122,6 +128,10 @@ class Question(TimestampMixin, Base):
     chunk_id: Mapped[int | None] = mapped_column(
         ForeignKey("document_chunks.id", ondelete="SET NULL"), nullable=True
     )
+    source_document_id: Mapped[int | None] = mapped_column(
+        ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    source_suspended: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     type: Mapped[str] = mapped_column(String, default="mcq")
     payload: Mapped[dict] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String, default="active", index=True)
@@ -201,6 +211,7 @@ class Job(TimestampMixin, Base):
     )
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    invalidated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class JudgeDecision(TimestampMixin, Base):
@@ -220,3 +231,6 @@ class JudgeDecision(TimestampMixin, Base):
         ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True
     )
     reverted: Mapped[bool] = mapped_column(Boolean, default=False)
+    previous_status: Mapped[str | None] = mapped_column(String, nullable=True)
+    previous_source_suspended: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    reverted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

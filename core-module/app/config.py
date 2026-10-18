@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -28,8 +29,14 @@ class Settings(BaseSettings):
     fsrs_fast_ms: int = 4000
     fsrs_slow_ms: int = 12000
 
-    distractors_stored: int = 5
-    distractors_shown: int = 3
+    distractors_stored: int = Field(default=5, ge=1)
+    distractors_shown: int = Field(default=3, ge=1)
+
+    @model_validator(mode="after")
+    def validate_distractor_limits(self):
+        if self.distractors_stored < self.distractors_shown:
+            raise ValueError("DISTRACTORS_STORED debe ser >= DISTRACTORS_SHOWN")
+        return self
 
     hash_normalized: bool = False
 

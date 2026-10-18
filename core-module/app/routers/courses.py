@@ -3,11 +3,11 @@
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..deps import get_embedder, get_session, get_settings
+from ..deps import get_embedder, get_scheduler, get_session, get_settings
 from ..models import (
     MATERIAL_SUBDIRS,
     MATERIAL_TYPES,
@@ -16,9 +16,13 @@ from ..models import (
     Tag,
 )
 from ..security import require_role
+from ..scheduler.base import Scheduler
 from ..services.embeddings import EmbeddingClient
 from ..services.ingest import enqueue_generation, ingest_document, rescan
-from ..services.projection import sync_document_questions
+from ..services.projection import (
+    ProjectionValidationError, read_document_questions, sync_document_questions,
+)
+from ..services.questions import repair_question_states
 
 router = APIRouter(tags=["courses"])
 
@@ -67,7 +71,8 @@ def _serialize_document(doc: Document) -> dict:
         "material_type": doc.material_type,
         "language": doc.language,
         "content_hash": doc.content_hash,
-        "chunks": len(doc.chunks),
+        "chunks": sum(chunk.retired_at is None for chunk in doc.chunks),
+        "deleted_at": doc.deleted_at.isoformat() if doc.deleted_at else None,
     }
 
 
@@ -164,16 +169,34 @@ def sync_questions(
     slug: str,
     session: Session = Depends(get_session),
     settings: Settings = Depends(get_settings),
+    scheduler: Scheduler = Depends(get_scheduler),
 ):
     """Sync inversa manual de la proyección a disco (decisión 16)."""
     course = _get_course(session, slug)
     totals = {"updated": 0, "imported": 0, "suspended": 0}
-    for document in session.scalars(
-        select(Document).where(Document.course_id == course.id)
-    ):
-        stats = sync_document_questions(session, document, settings)
-        for key in totals:
-            totals[key] += stats[key]
+    try:
+        session.execute(text("BEGIN IMMEDIATE"))
+        plans, seen = [], set()
+        for document in session.scalars(select(Document).where(
+            Document.course_id == course.id, Document.deleted_at.is_(None),
+        ).order_by(Document.id)):
+            blocks = read_document_questions(document, settings)
+            if blocks is None:
+                continue
+            for block in blocks:
+                if block["id"] in seen:
+                    raise ProjectionValidationError(f"UUID duplicado entre documentos: {block['id']}")
+                seen.add(block["id"])
+            plans.append((document, blocks))
+        for document, blocks in plans:
+            stats = sync_document_questions(session, document, settings, blocks)
+            for key in totals:
+                totals[key] += stats[key]
+        repair_question_states(session, scheduler, list(seen))
+        session.commit()
+    except ProjectionValidationError as exc:
+        session.rollback()
+        raise HTTPException(422, str(exc)) from exc
     return totals
 
 

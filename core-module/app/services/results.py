@@ -12,10 +12,13 @@ import random
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..models import DocumentChunk, Job, JudgeDecision, Question, utcnow
+from ..models import DocumentChunk, Job, Question, utcnow
 from .dedup import check_duplicate, insert_question_vector
 from .embeddings import EmbeddingClient
+from .mcq import MCQValidationError, validate_mcq
+from .judges import record_judge_decision
 from .projection import project_document_questions
+from .questions import create_reviewable_question, question_document
 
 
 class ResultValidationError(ValueError):
@@ -23,64 +26,56 @@ class ResultValidationError(ValueError):
 
 
 def _validate_mcq(item: dict, settings: Settings) -> dict:
-    statement = item.get("statement")
-    answer = item.get("answer")
-    distractors = item.get("distractors")
-    if not isinstance(statement, str) or not statement.strip():
-        raise ResultValidationError("statement ausente o vacío")
-    if not isinstance(answer, str) or not answer.strip():
-        raise ResultValidationError("answer ausente o vacía")
-    if not isinstance(distractors, list) or not all(
-        isinstance(d, str) and d.strip() for d in distractors
-    ):
-        raise ResultValidationError("distractors debe ser lista de cadenas no vacías")
-    return {
-        "statement": statement.strip(),
-        "answer": answer.strip(),
-        "distractors": [d.strip() for d in distractors][: settings.distractors_stored],
-        "explanation": str(item.get("explanation") or "").strip(),
-    }
+    try:
+        return validate_mcq(item, settings)
+    except MCQValidationError as exc:
+        raise ResultValidationError(str(exc)) from exc
 
 
 def process_generate_chunk(
     session: Session, job: Job, result: dict, settings: Settings, embedder: EmbeddingClient
 ) -> dict:
     chunk = session.get(DocumentChunk, job.chunk_id) if job.chunk_id else None
-    if chunk is None:
+    if chunk is None or chunk.retired_at is not None or chunk.document.deleted_at is not None:
         raise ResultValidationError("chunk origen ya no existe")
+    if job.invalidated_at is not None or any(
+        key in job.payload and job.payload[key] != value
+        for key, value in {"content": chunk.content, "heading_path": chunk.heading_path,
+                           "language": chunk.document.language}.items()
+    ):
+        raise ResultValidationError("versión del origen del trabajo ya no es vigente")
     raw_questions = result.get("questions")
     if not isinstance(raw_questions, list) or not raw_questions:
         raise ResultValidationError("result.questions debe ser lista no vacía")
 
+    payloads = [_validate_mcq(item, settings) for item in raw_questions]
     created, dropped, judged = [], [], []
-    for item in raw_questions:
-        payload = _validate_mcq(item, settings)
+    for payload in payloads:
         verdict = check_duplicate(
             session, payload["statement"], job.course_id, settings, embedder
         )
         if verdict.action == "drop":
             question = Question(
                 course_id=job.course_id, chunk_id=chunk.id, payload=payload,
-                status="suspended",
+                source_document_id=chunk.document_id, status="suspended",
             )
             session.add(question)
             session.flush()
-            session.add(JudgeDecision(
-                kind="dedup", question_id=question.id,
+            record_judge_decision(
+                session, question, kind="dedup",
                 related_question_id=verdict.related_question_id,
                 verdict="dropped",
                 reasoning=f"similitud coseno {verdict.similarity:.3f} > "
                           f"{settings.dedup_drop_threshold} (descarte automático)",
-                job_id=None,
-            ))
+                job_id=job.id,
+            )
             dropped.append(question.id)
             continue
 
-        question = Question(
-            course_id=job.course_id, chunk_id=chunk.id, payload=payload, status="active"
+        question = create_reviewable_question(
+            session, course_id=job.course_id, chunk_id=chunk.id,
+            source_document_id=chunk.document_id, payload=payload, status="active"
         )
-        session.add(question)
-        session.flush()
         if verdict.embedding is not None:
             insert_question_vector(session, question.id, verdict.embedding)
             question.embedded_at = utcnow()
@@ -119,19 +114,22 @@ def process_generate_chunk(
     return {"created": created, "dropped": dropped, "judged_dedup": judged}
 
 
-def process_judge_qa(session: Session, job: Job, result: dict) -> dict:
+def process_judge_qa(session: Session, job: Job, result: dict, settings: Settings) -> dict:
     verdict = result.get("verdict")
     if verdict not in ("valid", "invalid"):
         raise ResultValidationError("verdict debe ser valid|invalid")
     question = session.get(Question, job.payload["question_id"])
     if question is None:
         raise ResultValidationError("pregunta juzgada ya no existe")
-    session.add(JudgeDecision(
-        kind="qa", question_id=question.id, verdict=verdict,
+    previous_status = question.status
+    record_judge_decision(
+        session, question, kind="qa", verdict=verdict,
         reasoning=str(result.get("reasoning") or ""), job_id=job.id,
-    ))
-    if verdict == "invalid":
-        question.status = "suspended"
+    )
+    if question.status != previous_status:
+        document = question_document(session, question)
+        if document is not None:
+            project_document_questions(session, document, settings)
     return {"question_id": question.id, "verdict": verdict}
 
 
@@ -142,17 +140,16 @@ def process_judge_dedup(session: Session, job: Job, result: dict, settings: Sett
     question = session.get(Question, job.payload["question_id"])
     if question is None:
         raise ResultValidationError("pregunta juzgada ya no existe")
-    session.add(JudgeDecision(
-        kind="dedup", question_id=question.id,
+    previous_status = question.status
+    record_judge_decision(
+        session, question, kind="dedup",
         related_question_id=job.payload.get("related_question_id"),
         verdict=verdict, reasoning=str(result.get("reasoning") or ""), job_id=job.id,
-    ))
-    if verdict == "duplicate":
-        question.status = "suspended"
-    elif question.chunk_id is not None:
-        chunk = session.get(DocumentChunk, question.chunk_id)
-        if chunk is not None:
-            project_document_questions(session, chunk.document, settings)
+    )
+    if question.status != previous_status:
+        document = question_document(session, question)
+        if document is not None:
+            project_document_questions(session, document, settings)
     return {"question_id": question.id, "verdict": verdict}
 
 
@@ -162,7 +159,7 @@ def process_result(
     if job.type == "generate_chunk":
         return process_generate_chunk(session, job, result, settings, embedder)
     if job.type == "judge_qa":
-        return process_judge_qa(session, job, result)
+        return process_judge_qa(session, job, result, settings)
     if job.type == "judge_dedup":
         return process_judge_dedup(session, job, result, settings)
     if job.type in ("summarize_document", "update_scratchpad"):

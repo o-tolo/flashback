@@ -90,6 +90,7 @@ def accept_result(session: Session, job_id: int, worker_id: str) -> Job | None:
     if job is None or job.status == "done":
         return None
     job.status = "done"
+    job.error = None
     job.claimed_by = worker_id
     job.lease_expires_at = None
     return job

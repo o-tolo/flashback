@@ -1,0 +1,91 @@
+"""Decisiones reversibles sin borrar historial ni eludir otras suspensiones."""
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..config import Settings
+from ..models import JudgeDecision, Question, utcnow
+from ..scheduler.base import Scheduler
+from .mcq import validate_mcq
+from .projection import project_document_questions
+from .questions import question_document, question_source_is_current, repair_question_states
+
+SUSPENDING_VERDICTS = ("invalid", "duplicate", "dropped")
+
+
+def _open_suspensions(session: Session, question_id: str) -> list[JudgeDecision]:
+    return list(session.scalars(select(JudgeDecision).where(
+        JudgeDecision.question_id == question_id, JudgeDecision.reverted.is_(False),
+        JudgeDecision.verdict.in_(SUSPENDING_VERDICTS),
+    ).order_by(JudgeDecision.created_at, JudgeDecision.id)))
+
+
+def record_judge_decision(session: Session, question: Question, *, kind: str,
+                          verdict: str, reasoning: str = "", job_id: int | None = None,
+                          related_question_id: str | None = None) -> JudgeDecision:
+    status, source_suspended = question.status, question.source_suspended
+    if verdict == "dropped":
+        # El descarte automático impide un alta que de otro modo sería activa.
+        status, source_suspended = "active", False
+    elif status == "suspended" and not source_suspended:
+        earlier = _open_suspensions(session, question.id)
+        if earlier:
+            # Propaga la situación anterior a la cadena de juicios negativos.
+            status = earlier[0].previous_status or "active"
+            source_suspended = bool(earlier[0].previous_source_suspended)
+    decision = JudgeDecision(
+        kind=kind, question_id=question.id, related_question_id=related_question_id,
+        verdict=verdict, reasoning=reasoning, job_id=job_id,
+        previous_status=status, previous_source_suspended=source_suspended,
+    )
+    session.add(decision)
+    if verdict in SUSPENDING_VERDICTS:
+        question.status = "suspended"
+        question.source_suspended = False
+    return decision
+
+
+def revert_judge_decision(session: Session, decision: JudgeDecision,
+                          settings: Settings, scheduler: Scheduler) -> dict:
+    question = session.get(Question, decision.question_id)
+    if question is None:
+        raise ValueError("la pregunta de la decisión ya no existe")
+    previous_status = question.status
+    already_reverted = decision.reverted
+    blocked_reason = None
+    if not already_reverted:
+        if decision.verdict in SUSPENDING_VERDICTS and question.status == "suspended":
+            others = [item for item in _open_suspensions(session, question.id) if item.id != decision.id]
+            if others:
+                blocked_reason = "another_decision"
+            else:
+                restore_status = decision.previous_status or "active"
+                restore_source = bool(decision.previous_source_suspended)
+                if restore_status == "active" or restore_source:
+                    if question.type != "mcq":
+                        raise ValueError("no se puede reactivar un tipo de pregunta no compatible")
+                    validate_mcq(question.payload, settings)
+                    if question_source_is_current(session, question):
+                        question.status = "active"
+                        question.source_suspended = False
+                    else:
+                        question.source_suspended = True
+                        blocked_reason = "source_not_current"
+                else:
+                    question.status = restore_status
+                    question.source_suspended = restore_source
+                    blocked_reason = "previous_suspension"
+        decision.reverted = True
+        decision.reverted_at = utcnow()
+        if question.status == "active":
+            repair_question_states(session, scheduler, [question.id])
+        if question.status != previous_status:
+            document = question_document(session, question)
+            if document is not None:
+                project_document_questions(session, document, settings)
+    return {
+        "id": decision.id, "question_id": question.id, "reverted": decision.reverted,
+        "already_reverted": already_reverted, "question_status": question.status,
+        "reactivated": previous_status != "active" and question.status == "active",
+        "blocked_reason": blocked_reason,
+    }

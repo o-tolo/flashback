@@ -66,7 +66,7 @@ def test_rescan_detecta_archivos_copiados(client, session, settings):
     assert resp.json()["documents_new"] == 0
 
 
-def test_rescan_archivo_borrado_suspende_y_elimina_documento(client, session, settings):
+def test_rescan_archivo_borrado_suspende_y_conserva_documento(client, session, settings):
     make_course(client)
     doc = _upload(client, "grafos", NOTES_MD).json()
     chunk = session.scalars(select(DocumentChunk)).first()
@@ -81,8 +81,8 @@ def test_rescan_archivo_borrado_suspende_y_elimina_documento(client, session, se
     assert resp.json()["documents_gone"] == 1
     session.expire_all()
     assert session.get(Question, q.id).status == "suspended"
-    assert session.get(Question, q.id).chunk_id is None  # SET NULL
-    assert session.get(Document, doc["id"]) is None
+    assert session.get(Question, q.id).chunk_id == chunk.id
+    assert session.get(Document, doc["id"]).deleted_at is not None
 
 
 def test_generacion_manual_encola_con_prioridad(client, session, settings):
