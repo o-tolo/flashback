@@ -56,7 +56,8 @@ def test_upgrade_preserves_legacy_data_and_repairs_states(settings, monkeypatch,
     assert "source_document_id" in {column["name"] for column in inspect(engine).get_columns("questions")}
     with engine.connect() as connection:
         assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0003"
+        from alembic.script import ScriptDirectory
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == ScriptDirectory.from_config(config).get_current_head()
         assert connection.execute(text("PRAGMA journal_mode")).scalar() == "wal"
         if legacy:
             assert connection.execute(text("SELECT COUNT(*) FROM review_logs")).scalar() == 1

@@ -1,11 +1,18 @@
 from datetime import timedelta
 
-from app.models import Job, utcnow
+from uuid import uuid4
+from app.models import Course, Document, Job, utcnow
 from tests.conftest import headers
 
 
 def _job(session, priority=0) -> Job:
-    job = Job(type="summarize_document", priority=priority, payload={})
+    course = Course(slug=f"jobs-{uuid4()}", name="Cola")
+    session.add(course)
+    session.flush()
+    document = Document(course_id=course.id, relative_path="input/apuntes/queue.md", content_hash="hash")
+    session.add(document)
+    session.flush()
+    job = Job(type="summarize_document", course_id=course.id, priority=priority, payload={"document_id": document.id})
     session.add(job)
     session.commit()
     return job
@@ -92,7 +99,7 @@ def test_result_tardio_se_acepta(client, session):
 def test_result_sobre_done_es_noop(client, session):
     job = _job(session)
     client.post("/jobs/claim", json={"worker_id": "w1"}, headers=headers("worker"))
-    client.post(f"/jobs/{job.id}/result", json={"worker_id": "w1", "result": {}},
+    client.post(f"/jobs/{job.id}/result", json={"worker_id": "w1", "result": {"text": "ok"}},
                 headers=headers("worker"))
     resp = client.post(f"/jobs/{job.id}/result",
                        json={"worker_id": "w2", "result": {}},

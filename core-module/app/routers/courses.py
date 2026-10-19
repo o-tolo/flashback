@@ -2,8 +2,9 @@
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import Settings
@@ -13,6 +14,8 @@ from ..models import (
     MATERIAL_TYPES,
     Course,
     Document,
+    Question,
+    Job,
     Tag,
 )
 from ..security import require_role
@@ -23,6 +26,8 @@ from ..services.projection import (
     ProjectionValidationError, read_document_questions, sync_document_questions,
 )
 from ..services.questions import repair_question_states
+from ..services.paths import course_path, validate_relative, validate_slug
+from ..services.projection import _atomic_write
 
 router = APIRouter(tags=["courses"])
 
@@ -36,16 +41,36 @@ COURSE_SUBDIRS = [
 
 class CourseCreate(BaseModel):
     slug: str
-    name: str
-    description: str = ""
-    tags: list[str] = []
+    name: str = Field(min_length=1, max_length=200, pattern=r"\S")
+    description: str = Field(default="", max_length=10000)
+    tags: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("slug")
+    @classmethod
+    def valid_slug(cls, value):
+        return validate_slug(value)
+
+    @field_validator("tags")
+    @classmethod
+    def valid_tags(cls, values):
+        if any(not name.strip() or len(name) > 120 for name in values):
+            raise ValueError("etiqueta vacía o demasiado larga")
+        return list(dict.fromkeys(name.strip() for name in values))
 
 
 class GenerateRequest(BaseModel):
-    document_ids: list[int]
+    document_ids: list[int] = Field(min_length=1, max_length=500)
+
+    @field_validator("document_ids", mode="before")
+    @classmethod
+    def valid_ids(cls, value):
+        if not isinstance(value, list) or any(type(i) is not int or i < 1 for i in value):
+            raise ValueError("document_ids debe contener enteros positivos")
+        return value
 
 
 def _get_course(session: Session, slug: str) -> Course:
+    validate_slug(slug)
     course = session.execute(
         select(Course).where(Course.slug == slug)
     ).scalar_one_or_none()
@@ -60,6 +85,7 @@ def _serialize_course(course: Course) -> dict:
         "slug": course.slug,
         "name": course.name,
         "description": course.description,
+        "review_group_id": course.review_group_id,
         "tags": [t.name for t in course.tags],
     }
 
@@ -88,6 +114,10 @@ def create_course(
     session: Session = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ):
+    session.execute(text("BEGIN IMMEDIATE"))
+    course_dir = course_path(settings, body.slug)
+    for subdir in COURSE_SUBDIRS:
+        course_path(settings, body.slug, subdir)
     if session.execute(
         select(Course).where(Course.slug == body.slug)
     ).scalar_one_or_none():
@@ -99,15 +129,13 @@ def create_course(
         ).scalar_one_or_none() or Tag(name=tag_name)
         course.tags.append(tag)
     session.add(course)
-    session.commit()
-
-    course_dir = settings.courses_dir / body.slug
     for subdir in COURSE_SUBDIRS:
-        (course_dir / subdir).mkdir(parents=True, exist_ok=True)
-    (course_dir / "course.yaml").write_text(
+        course_path(settings, body.slug, subdir).mkdir(parents=True, exist_ok=True)
+    _atomic_write(course_path(settings, body.slug, "course.yaml"),
         yaml.safe_dump({"name": body.name, "description": body.description},
                        allow_unicode=True)
     )
+    session.commit()
     return _serialize_course(course)
 
 
@@ -126,7 +154,7 @@ def get_course(slug: str, session: Session = Depends(get_session)):
 @router.post(
     "/courses/{slug}/documents",
     status_code=201,
-    dependencies=[Depends(require_role("admin"))],
+    dependencies=[Depends(require_role("sync"))],
 )
 def upload_document(
     slug: str,
@@ -139,12 +167,21 @@ def upload_document(
     """Subida por API: ingiere inmediatamente (decisión 8)."""
     if material_type not in MATERIAL_TYPES:
         raise HTTPException(422, f"material_type inválido: {material_type}")
+    session.execute(text("BEGIN IMMEDIATE"))
     course = _get_course(session, slug)
-    markdown = file.file.read().decode("utf-8")
-    relative_path = f"input/{MATERIAL_SUBDIRS[material_type]}/{file.filename}"
-    target = settings.courses_dir / slug / relative_path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(markdown)
+    filename = validate_relative(file.filename or "")
+    if not filename.endswith(".md"):
+        raise HTTPException(422, "solo se admiten archivos .md")
+    raw = file.file.read(settings.max_upload_bytes + 1)
+    if len(raw) > settings.max_upload_bytes:
+        raise HTTPException(413, "Markdown demasiado grande")
+    try:
+        markdown = raw.decode("utf-8")
+    except UnicodeError as exc:
+        raise HTTPException(422, "Markdown debe ser UTF-8") from exc
+    relative_path = f"input/{MATERIAL_SUBDIRS[material_type]}/{filename}"
+    target = course_path(settings, slug, relative_path)
+    _atomic_write(target, markdown)
     document, outcome = ingest_document(
         session, course, relative_path, markdown, material_type, settings, embedder
     )
@@ -207,4 +244,8 @@ def admin_rescan(
     embedder: EmbeddingClient = Depends(get_embedder),
 ):
     """Única vía de detectar archivos copiados por el explorador (decisión 8)."""
-    return rescan(session, settings, embedder)
+    try:
+        return rescan(session, settings, embedder)
+    except (ValueError, yaml.YAMLError) as exc:
+        session.rollback()
+        raise HTTPException(422, str(exc)) from exc

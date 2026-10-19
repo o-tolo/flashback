@@ -1,10 +1,22 @@
 """Alta atómica y reparación idempotente del estado de repaso."""
 
+import math
+
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..models import Document, DocumentChunk, Question, QuestionState, RATING_VALUES, ReviewLog
 from ..scheduler.base import CardState, Scheduler
+
+
+def review_state_is_valid(state) -> bool:
+    if state is None:
+        return False
+    get = state.get if isinstance(state, dict) else lambda key: getattr(state, key)
+    return (get("state") in ("new", "learning", "review", "relearning")
+            and get("reps") >= 0 and 0 <= get("lapses") <= get("reps")
+            and math.isfinite(get("stability")) and get("stability") >= 0
+            and math.isfinite(get("difficulty")) and 0 <= get("difficulty") <= 10)
 
 
 def create_reviewable_question(session: Session, **values) -> Question:
@@ -48,11 +60,8 @@ def repair_question_states(session: Session, scheduler: Scheduler,
     missing = [question for question in questions_missing_state(session)
                if question_ids is None or question.id in question_ids]
     for question in missing:
-        state = CardState()
-        for log in session.scalars(select(ReviewLog).where(
-            ReviewLog.question_id == question.id,
-        ).order_by(ReviewLog.reviewed_at, ReviewLog.id)):
-            state = scheduler.schedule(state, RATING_VALUES[log.rating], log.reviewed_at)
+        from .replay import replay_question
+        state = replay_question(session, question.id, scheduler)
         question.state = QuestionState(**vars(state))
     session.flush()
     return len(missing)

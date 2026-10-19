@@ -4,7 +4,7 @@ generate_chunk → validación → dedup por bandas → alta + proyección a dis
                  → muestreo judge_qa (contexto limpio: pregunta + fragmento)
 judge_qa / judge_dedup → decisión registrada y reversible; veredicto negativo
                  suspende la pregunta conservando su historial.
-summarize_document / update_scratchpad → M7, se aceptan sin procesar.
+summarize_document / update_scratchpad → Markdown confirmado y proyección reparable.
 """
 
 import random
@@ -22,6 +22,10 @@ from .questions import create_reviewable_question, question_document
 
 
 class ResultValidationError(ValueError):
+    pass
+
+
+class ResultConflictError(ResultValidationError):
     pass
 
 
@@ -49,6 +53,8 @@ def process_generate_chunk(
         raise ResultValidationError("result.questions debe ser lista no vacía")
 
     payloads = [_validate_mcq(item, settings) for item in raw_questions]
+    from .pending_embeddings import retry_questions
+    retry_questions(session, settings, embedder, settings.embedding_retry_batch)
     created, dropped, judged = [], [], []
     for payload in payloads:
         verdict = check_duplicate(
@@ -140,6 +146,9 @@ def process_judge_dedup(session: Session, job: Job, result: dict, settings: Sett
     question = session.get(Question, job.payload["question_id"])
     if question is None:
         raise ResultValidationError("pregunta juzgada ya no existe")
+    related_id = job.payload.get("related_question_id")
+    if related_id is not None and session.get(Question, related_id) is None:
+        raise ResultValidationError("pregunta relacionada ya no existe")
     previous_status = question.status
     record_judge_decision(
         session, question, kind="dedup",
@@ -163,5 +172,11 @@ def process_result(
     if job.type == "judge_dedup":
         return process_judge_dedup(session, job, result, settings)
     if job.type in ("summarize_document", "update_scratchpad"):
-        return {"deferred": "M7"}  # decisión 19: se implementan en el hito M7
+        from .artifacts import ArtifactConflictError, store_artifact
+        try:
+            return store_artifact(session, job, result, settings)
+        except ArtifactConflictError as exc:
+            raise ResultConflictError(str(exc)) from exc
+        except ValueError as exc:
+            raise ResultValidationError(str(exc)) from exc
     raise ResultValidationError(f"tipo de trabajo desconocido: {job.type}")

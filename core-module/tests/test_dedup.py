@@ -22,7 +22,7 @@ def _vec_cos(cos_value: float, dim=1024):
 
 def _existing_question(session, course_id, embedding):
     q = Question(course_id=course_id, payload={
-        "statement": "existente", "answer": "a", "distractors": [], "explanation": "",
+        "statement": "existente", "answer": "a", "distractors": ["b", "c", "d"], "explanation": "",
     })
     session.add(q)
     session.flush()

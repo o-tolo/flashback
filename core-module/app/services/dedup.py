@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..models import Question, utcnow
 from .embeddings import EmbeddingClient
+from .mcq import is_valid_mcq
 
 KNN_CANDIDATES = 20
 
@@ -40,23 +41,37 @@ def check_duplicate(
     if vectors is None:
         return DedupVerdict(action="accept")  # diferido: embedded_at queda NULL
     embedding = vectors[0]
+    return classify_embedding(session, embedding, course_id, settings)
+
+
+def classify_embedding(session, embedding, course_id, settings, candidate_id=None):
 
     rows = session.execute(
         text(
-            "SELECT question_id, distance FROM vec_questions "
-            "WHERE embedding MATCH :vec AND k = :k"
+            "SELECT v.question_id, vec_distance_cosine(v.embedding, :vec) AS distance "
+            "FROM vec_questions v JOIN questions q ON q.id=v.question_id "
+            "WHERE q.course_id=:course_id AND q.status='active' AND q.type='mcq' "
+            "ORDER BY distance, q.id"
         ),
-        {"vec": str(embedding), "k": KNN_CANDIDATES},
+        {"vec": str(embedding), "course_id": course_id},
     ).fetchall()
 
     best: tuple[str, float] | None = None
+    candidate = session.get(Question, candidate_id) if candidate_id is not None else None
     for question_id, distance in rows:
-        other = session.get(Question, question_id)
-        if other is None or other.course_id != course_id:
+        if question_id == candidate_id:
             continue
+        other = session.get(Question, question_id)
+        if other is None or other.course_id != course_id or not is_valid_mcq(other.payload, settings):
+            continue
+        if candidate is not None:
+            from .judges import dedup_pair_is_exempt
+            if dedup_pair_is_exempt(session, candidate, other):
+                continue
         similarity = 1.0 - distance
         if best is None or similarity > best[1]:
             best = (question_id, similarity)
+            break  # SQL ordena por distancia; el primer candidato válido es el mejor.
 
     if best is None:
         return DedupVerdict(action="accept", embedding=embedding)

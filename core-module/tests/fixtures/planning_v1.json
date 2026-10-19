@@ -1,0 +1,565 @@
+{
+  "version": 1,
+  "weighted_group_cases": [
+    {
+      "weights": {
+        "2": 3,
+        "7": 1
+      },
+      "indices": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "expected_group_ids": [
+        2,
+        2,
+        2,
+        7,
+        2,
+        2,
+        2,
+        7,
+        2,
+        2,
+        2,
+        7
+      ]
+    },
+    {
+      "weights": {
+        "19": 99,
+        "2": 1
+      },
+      "indices": [
+        0,
+        1,
+        96,
+        97,
+        98,
+        99,
+        100,
+        198,
+        199,
+        999999999998
+      ],
+      "expected_group_ids": [
+        19,
+        19,
+        19,
+        19,
+        2,
+        19,
+        19,
+        2,
+        19,
+        2
+      ]
+    },
+    {
+      "weights": {
+        "2": 99,
+        "19": 1
+      },
+      "indices": [
+        0,
+        97,
+        98,
+        99,
+        100,
+        198,
+        199,
+        999999999999
+      ],
+      "expected_group_ids": [
+        2,
+        2,
+        2,
+        19,
+        2,
+        2,
+        19,
+        19
+      ]
+    },
+    {
+      "weights": {
+        "31": 0.7,
+        "4": 0.2,
+        "19": 0.1
+      },
+      "indices": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ],
+      "expected_group_ids": [
+        31,
+        31,
+        31,
+        4,
+        31,
+        31,
+        31,
+        4,
+        19,
+        31,
+        31,
+        31,
+        31,
+        4,
+        31,
+        31,
+        31,
+        4,
+        19,
+        31
+      ]
+    },
+    {
+      "weights": {
+        "9": 1,
+        "2": 1,
+        "40": 1
+      },
+      "indices": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "expected_group_ids": [
+        2,
+        9,
+        40,
+        2,
+        9,
+        40,
+        2,
+        9,
+        40
+      ]
+    },
+    {
+      "weights": {
+        "3": 0.125,
+        "8": 0.375
+      },
+      "indices": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "expected_group_ids": [
+        8,
+        8,
+        3,
+        8,
+        8,
+        8,
+        3,
+        8,
+        8,
+        8,
+        3,
+        8
+      ]
+    },
+    {
+      "weights": {
+        "42": 7
+      },
+      "indices": [
+        0,
+        1,
+        739704,
+        1000000000000
+      ],
+      "expected_group_ids": [
+        42,
+        42,
+        42,
+        42
+      ]
+    }
+  ],
+  "slot_cases": [
+    {
+      "local_date": "2026-03-29",
+      "daily_question_budget": 7,
+      "reviews_today": 2,
+      "positions": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "absolute_slots": [
+        739706,
+        739707,
+        739708,
+        739709,
+        739710
+      ],
+      "weights": {
+        "2": 3,
+        "7": 1
+      },
+      "expected_group_ids": [
+        2,
+        7,
+        2,
+        2,
+        2
+      ]
+    },
+    {
+      "local_date": "2026-03-30",
+      "daily_question_budget": 7,
+      "reviews_today": 0,
+      "positions": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "absolute_slots": [
+        739705,
+        739706,
+        739707,
+        739708,
+        739709
+      ],
+      "weights": {
+        "2": 3,
+        "7": 1
+      },
+      "expected_group_ids": [
+        2,
+        2,
+        7,
+        2,
+        2
+      ]
+    },
+    {
+      "local_date": "2026-03-29",
+      "daily_question_budget": 50,
+      "reviews_today": 2,
+      "positions": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "absolute_slots": [
+        739706,
+        739707,
+        739708,
+        739709,
+        739710
+      ],
+      "weights": {
+        "2": 3,
+        "7": 1
+      },
+      "expected_group_ids": [
+        2,
+        7,
+        2,
+        2,
+        2
+      ]
+    }
+  ],
+  "selection_cases": [
+    {
+      "groups": [
+        {
+          "id": 2,
+          "weight": 3
+        },
+        {
+          "id": 7,
+          "weight": 1
+        }
+      ],
+      "courses": [
+        {
+          "id": 11,
+          "review_group_id": 2
+        },
+        {
+          "id": 12,
+          "review_group_id": 2
+        },
+        {
+          "id": 21,
+          "review_group_id": 7
+        }
+      ],
+      "candidates": [
+        {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.1,
+          "due_unix": 100
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.1,
+          "due_unix": 90
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000003",
+          "course_id": 12,
+          "is_new": false,
+          "retrievability": 0.9,
+          "due_unix": 50
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000004",
+          "course_id": 21,
+          "is_new": false,
+          "retrievability": 0.3,
+          "due_unix": 200
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000005",
+          "course_id": 11,
+          "is_new": true,
+          "retrievability": null,
+          "due_unix": null
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000006",
+          "course_id": 12,
+          "is_new": true,
+          "retrievability": null,
+          "due_unix": null
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000007",
+          "course_id": 21,
+          "is_new": true,
+          "retrievability": null,
+          "due_unix": null
+        }
+      ],
+      "budget": 8,
+      "new_budget": 2,
+      "absolute_slot": 0,
+      "expected_question_ids": [
+        "00000000-0000-0000-0000-000000000002",
+        "00000000-0000-0000-0000-000000000003",
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000004",
+        "00000000-0000-0000-0000-000000000006",
+        "00000000-0000-0000-0000-000000000005"
+      ],
+      "expected_group_quotas": {
+        "2": 5,
+        "7": 1
+      }
+    },
+    {
+      "groups": [
+        {
+          "id": 2,
+          "weight": 99
+        },
+        {
+          "id": 7,
+          "weight": 1
+        }
+      ],
+      "courses": [
+        {
+          "id": 11,
+          "review_group_id": 2
+        },
+        {
+          "id": 12,
+          "review_group_id": 2
+        },
+        {
+          "id": 21,
+          "review_group_id": 7
+        }
+      ],
+      "candidates": [
+        {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.2,
+          "due_unix": 100
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "course_id": 21,
+          "is_new": false,
+          "retrievability": 0.3,
+          "due_unix": 100
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000003",
+          "course_id": 21,
+          "is_new": false,
+          "retrievability": 0.3,
+          "due_unix": 100
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000004",
+          "course_id": 21,
+          "is_new": false,
+          "retrievability": 0.3,
+          "due_unix": 100
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000005",
+          "course_id": 21,
+          "is_new": false,
+          "retrievability": 0.3,
+          "due_unix": 100
+        }
+      ],
+      "budget": 5,
+      "new_budget": 0,
+      "absolute_slot": 0,
+      "expected_question_ids": [
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002",
+        "00000000-0000-0000-0000-000000000003",
+        "00000000-0000-0000-0000-000000000004",
+        "00000000-0000-0000-0000-000000000005"
+      ],
+      "expected_group_quotas": {
+        "2": 1,
+        "7": 4
+      }
+    },
+    {
+      "groups": [
+        {
+          "id": 2,
+          "weight": 3
+        },
+        {
+          "id": 7,
+          "weight": 1
+        }
+      ],
+      "courses": [
+        {
+          "id": 11,
+          "review_group_id": 2
+        },
+        {
+          "id": 12,
+          "review_group_id": 2
+        },
+        {
+          "id": 21,
+          "review_group_id": 7
+        }
+      ],
+      "candidates": [
+        {
+          "id": "00000000-0000-0000-0000-000000000009",
+          "course_id": 12,
+          "is_new": false,
+          "retrievability": 0.2,
+          "due_unix": 100
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000008",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.2,
+          "due_unix": 100
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000006",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.2,
+          "due_unix": 100
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000005",
+          "course_id": 12,
+          "is_new": false,
+          "retrievability": 0.1,
+          "due_unix": 200
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000004",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.2,
+          "due_unix": 90
+        }
+      ],
+      "budget": 5,
+      "new_budget": 0,
+      "absolute_slot": 0,
+      "expected_question_ids": [
+        "00000000-0000-0000-0000-000000000005",
+        "00000000-0000-0000-0000-000000000004",
+        "00000000-0000-0000-0000-000000000009",
+        "00000000-0000-0000-0000-000000000006",
+        "00000000-0000-0000-0000-000000000008"
+      ],
+      "expected_group_quotas": {
+        "2": 5
+      }
+    }
+  ]
+}

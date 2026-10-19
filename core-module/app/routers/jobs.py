@@ -1,17 +1,17 @@
 """Contrato Core ↔ Worker (sección 1.6): claim, heartbeat, release, result."""
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..deps import get_embedder, get_session, get_settings
-from ..models import Job
+from ..models import Job, utcnow
 from ..security import require_role
 from ..services import jobs as job_service
 from ..services.embeddings import EmbeddingClient
-from ..services.results import ResultValidationError, process_result
+from ..services.results import ResultConflictError, ResultValidationError, process_result
 
 router = APIRouter(
     prefix="/jobs", tags=["jobs"], dependencies=[Depends(require_role("worker"))]
@@ -19,15 +19,15 @@ router = APIRouter(
 
 
 class ClaimRequest(BaseModel):
-    worker_id: str
+    worker_id: str = Field(min_length=1, max_length=120, pattern=r"\S")
 
 
 class WorkerRequest(BaseModel):
-    worker_id: str
+    worker_id: str = Field(min_length=1, max_length=120, pattern=r"\S")
 
 
 class ResultRequest(BaseModel):
-    worker_id: str
+    worker_id: str = Field(min_length=1, max_length=120, pattern=r"\S")
     result: dict
 
 
@@ -101,6 +101,13 @@ def result(
         raise HTTPException(409, "origen del trabajo retirado o modificado; resultado no aplicable")
     try:
         outcome = process_result(session, job, body.result, settings, embedder)
+    except ResultConflictError as exc:
+        session.rollback()
+        job = session.get(Job, job_id)
+        job.status, job.invalidated_at = "failed", utcnow()
+        job.lease_expires_at, job.error = None, str(exc)
+        session.commit()
+        raise HTTPException(409, str(exc)) from exc
     except ResultValidationError as exc:
         session.rollback()
         job = session.get(Job, job_id)

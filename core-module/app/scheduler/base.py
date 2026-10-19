@@ -21,6 +21,12 @@ class CardState:
 
 
 class Scheduler(Protocol):
+    version: str
+
+    def retrievability(self, stability: float, elapsed_days: float) -> float:
+        """Estimación de recuerdo con las mismas reglas que schedule."""
+        ...
+
     def schedule(self, state: CardState, rating: int, now: datetime) -> CardState:
         """rating: 1=Again, 2=Hard, 3=Good, 4=Easy."""
         ...

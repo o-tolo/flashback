@@ -101,7 +101,8 @@ def test_pregunta_desconocida(client):
     assert resp.json()["outcomes"][0]["status"] == "unknown_question"
 
 
-def test_racha(client, session):
+def test_racha(client, session, settings):
+    settings.daily_review_goal = 1
     course = make_course(client)
     q = _question(session, course["id"])
     assert client.get("/stats/streak", headers=headers("review")).json()["streak"] == 0

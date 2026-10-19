@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    CheckConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -28,6 +29,16 @@ class TimestampMixin:
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
+class ReviewGroup(TimestampMixin, Base):
+    __tablename__ = "review_groups"
+    __table_args__ = (CheckConstraint("weight > 0", name="positive_group_weight"), {"sqlite_autoincrement": True})
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String, unique=True)
+    weight: Mapped[float] = mapped_column(Float, default=1.0)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
 class Course(TimestampMixin, Base):
     __tablename__ = "courses"
 
@@ -35,6 +46,7 @@ class Course(TimestampMixin, Base):
     slug: Mapped[str] = mapped_column(String, unique=True, index=True)
     name: Mapped[str] = mapped_column(String)
     description: Mapped[str] = mapped_column(Text, default="")
+    review_group_id: Mapped[int] = mapped_column(ForeignKey("review_groups.id"), default=1)
 
     tags: Mapped[list["Tag"]] = relationship(
         secondary="course_tags", back_populates="courses"
@@ -179,6 +191,50 @@ class ReviewLog(Base):
     elapsed_ms: Mapped[int] = mapped_column(Integer)
     reviewed_at: Mapped[datetime] = mapped_column(DateTime)
     received_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    scheduler_version: Mapped[str] = mapped_column(String, default="bitacora-fsrs-5-v1",
+                                                   server_default="bitacora-fsrs-5-v1")
+
+
+class ReviewReplayBase(Base):
+    __tablename__ = "review_replay_bases"
+
+    question_id: Mapped[str] = mapped_column(ForeignKey("questions.id", ondelete="CASCADE"), primary_key=True)
+    state: Mapped[dict] = mapped_column(JSON)
+    through_at: Mapped[datetime] = mapped_column(DateTime)
+    reason: Mapped[str] = mapped_column(String)
+
+
+class SyncMeta(Base):
+    __tablename__ = "sync_meta"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    epoch: Mapped[str] = mapped_column(String)
+    secret: Mapped[str] = mapped_column(String)
+
+
+class SyncChange(Base):
+    __tablename__ = "sync_changes"
+    __table_args__ = {"sqlite_autoincrement": True}
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    entity: Mapped[str] = mapped_column(String)
+    entity_id: Mapped[str] = mapped_column(String)
+    operation: Mapped[str] = mapped_column(String)
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class GeneratedArtifact(TimestampMixin, Base):
+    __tablename__ = "generated_artifacts"
+    __table_args__ = (UniqueConstraint("course_id", "relative_path"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"))
+    document_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id", ondelete="SET NULL"), nullable=True)
+    kind: Mapped[str] = mapped_column(String)
+    relative_path: Mapped[str] = mapped_column(String)
+    content: Mapped[str] = mapped_column(Text)
+    projection_dirty: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    projection_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    last_job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
 
 
 JOB_TYPES = (
@@ -234,3 +290,5 @@ class JudgeDecision(TimestampMixin, Base):
     previous_status: Mapped[str | None] = mapped_column(String, nullable=True)
     previous_source_suspended: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     reverted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    question_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    related_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)

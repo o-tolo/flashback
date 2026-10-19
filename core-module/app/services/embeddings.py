@@ -8,6 +8,7 @@ dedup (similitud simétrica), `Query:` para la futura búsqueda semántica.
 """
 
 import httpx
+import math
 
 from ..config import Settings
 
@@ -20,9 +21,12 @@ class EmbeddingClient:
         self.base_url = settings.embedding_base_url.rstrip("/")
         self.model = settings.embedding_model
         self.timeout = settings.embedding_timeout_s
+        self.dim = settings.embedding_dim
 
     def embed(self, texts: list[str], prefix: str = DOCUMENT_PREFIX) -> list[list[float]] | None:
         """None si el servicio está apagado o responde mal: vectorización diferida."""
+        if not texts:
+            return []
         try:
             resp = httpx.post(
                 f"{self.base_url}/api/embed",
@@ -30,6 +34,14 @@ class EmbeddingClient:
                 timeout=self.timeout,
             )
             resp.raise_for_status()
-            return resp.json()["embeddings"]
-        except (httpx.HTTPError, KeyError, ValueError):
+            vectors = resp.json()["embeddings"]
+            if not isinstance(vectors, list) or len(vectors) != len(texts):
+                return None
+            for vector in vectors:
+                if (not isinstance(vector, list) or len(vector) != self.dim
+                        or any(type(value) not in (int, float) or not math.isfinite(value) for value in vector)
+                        or not any(vector)):
+                    return None
+            return vectors
+        except (httpx.HTTPError, KeyError, ValueError, TypeError):
             return None

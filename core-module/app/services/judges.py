@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..models import JudgeDecision, Question, utcnow
+from ..content_versions_v1 import payload_hash
 from ..scheduler.base import Scheduler
 from .mcq import validate_mcq
 from .projection import project_document_questions
@@ -37,6 +38,9 @@ def record_judge_decision(session: Session, question: Question, *, kind: str,
         kind=kind, question_id=question.id, related_question_id=related_question_id,
         verdict=verdict, reasoning=reasoning, job_id=job_id,
         previous_status=status, previous_source_suspended=source_suspended,
+        question_content_hash=payload_hash(question.payload),
+        related_content_hash=payload_hash(session.get(Question, related_question_id).payload)
+            if related_question_id is not None and session.get(Question, related_question_id) is not None else None,
     )
     session.add(decision)
     if verdict in SUSPENDING_VERDICTS:
@@ -54,6 +58,10 @@ def revert_judge_decision(session: Session, decision: JudgeDecision,
     already_reverted = decision.reverted
     blocked_reason = None
     if not already_reverted:
+        if decision.kind == "dedup" and decision.verdict in SUSPENDING_VERDICTS:
+            decision.question_content_hash = payload_hash(question.payload)
+            related = session.get(Question, decision.related_question_id) if decision.related_question_id else None
+            decision.related_content_hash = payload_hash(related.payload) if related else None
         if decision.verdict in SUSPENDING_VERDICTS and question.status == "suspended":
             others = [item for item in _open_suspensions(session, question.id) if item.id != decision.id]
             if others:
@@ -89,3 +97,18 @@ def revert_judge_decision(session: Session, decision: JudgeDecision,
         "reactivated": previous_status != "active" and question.status == "active",
         "blocked_reason": blocked_reason,
     }
+
+
+def dedup_pair_is_exempt(session, question, related):
+    """Una reversión explícita solo protege la pareja y el contenido aprobados."""
+    from sqlalchemy import or_, and_
+    rows = session.scalars(select(JudgeDecision).where(JudgeDecision.kind == "dedup",
+        JudgeDecision.reverted.is_(True), JudgeDecision.verdict.in_(["duplicate", "dropped"]),
+        or_(and_(JudgeDecision.question_id == question.id, JudgeDecision.related_question_id == related.id),
+            and_(JudgeDecision.question_id == related.id, JudgeDecision.related_question_id == question.id))))
+    current, other = payload_hash(question.payload), payload_hash(related.payload)
+    for decision in rows:
+        expected = (current, other) if decision.question_id == question.id else (other, current)
+        if (decision.question_content_hash, decision.related_content_hash) == expected:
+            return True
+    return False

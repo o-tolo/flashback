@@ -21,6 +21,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from ..config import Settings
+from ..db import begin_write
 from ..models import (
     CHUNKER_VERSION,
     MATERIAL_SUBDIRS,
@@ -34,6 +35,7 @@ from ..models import (
 from .dedup import insert_chunk_vector, mark_embedded
 from .embeddings import EmbeddingClient
 from .projection import document_questions, project_document_questions
+from .paths import course_path, data_path, validate_relative, validate_slug
 
 _md = MarkdownIt()
 
@@ -214,6 +216,9 @@ def ingest_document(
     """Idempotente. Devuelve (documento, outcome) con outcome en
     "unchanged" | "new" | "changed". Al re-trocear un documento editado
     suspende las preguntas de los fragmentos desaparecidos."""
+    validate_relative(relative_path)
+    course_path(settings, course.slug, relative_path)
+    begin_write(session)
     doc_hash = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
     document = session.execute(
         select(Document).where(
@@ -335,8 +340,10 @@ def enqueue_generation(
 ) -> int:
     """Confirmación manual por lote (decisión 9): encola un generate_chunk por
     fragmento sin trabajo pendiente/idéntico ya encolado."""
+    from .generation import generation_payload
+    begin_write(session)
     enqueued = 0
-    for document_id in document_ids:
+    for document_id in dict.fromkeys(document_ids):
         document = session.get(Document, document_id)
         if document is None or document.deleted_at is not None:
             continue
@@ -348,7 +355,7 @@ def enqueue_generation(
                     Job.type == "generate_chunk",
                     Job.chunk_id == chunk.id,
                     Job.status.in_(["pending", "claimed"]),
-                )
+                ).limit(1)
             ).scalar_one_or_none()
             if already is not None:
                 continue
@@ -356,13 +363,10 @@ def enqueue_generation(
                 type="generate_chunk",
                 course_id=document.course_id,
                 chunk_id=chunk.id,
-                payload={
-                    "heading_path": chunk.heading_path,
-                    "content": chunk.content,
-                    "language": document.language,
-                },
+                payload=generation_payload(session, document, chunk, settings),
                 priority=settings.priority_manual,
             ))
+            session.flush()
             enqueued += 1
     session.commit()
     return enqueued
@@ -375,19 +379,24 @@ def rescan(
     import yaml
 
     stats = {"courses": 0, "documents_new": 0, "documents_changed": 0, "documents_gone": 0}
-    courses_dir = settings.courses_dir
+    courses_dir = data_path(settings, "courses")
     courses_dir.mkdir(parents=True, exist_ok=True)
 
     seen_paths: set[tuple[int, str]] = set()
     for course_dir in sorted(p for p in courses_dir.iterdir() if p.is_dir()):
         slug = course_dir.name
+        validate_slug(slug)
+        course_path(settings, slug)
+        begin_write(session)
         course = session.execute(
             select(Course).where(Course.slug == slug)
         ).scalar_one_or_none()
-        meta_path = course_dir / "course.yaml"
+        meta_path = course_path(settings, slug, "course.yaml")
         name, description = slug, ""
         if meta_path.exists():
             meta = yaml.safe_load(meta_path.read_text()) or {}
+            if not isinstance(meta, dict) or not isinstance(meta.get("name", slug), str) or not meta.get("name", slug).strip() or not isinstance(meta.get("description", ""), str):
+                raise ValueError("course.yaml inválido")
             name = meta.get("name", slug)
             description = meta.get("description", "")
         if course is None:
@@ -395,16 +404,20 @@ def rescan(
             session.add(course)
             session.flush()
             stats["courses"] += 1
+        elif meta_path.exists():
+            course.name, course.description = name, description
 
         for material_type, subdir in MATERIAL_SUBDIRS.items():
-            input_dir = course_dir / "input" / subdir
+            input_dir = course_path(settings, slug, f"input/{subdir}")
             if not input_dir.is_dir():
                 continue
             for md_file in sorted(input_dir.rglob("*.md")):
                 relative_path = str(md_file.relative_to(course_dir))
+                source = course_path(settings, slug, relative_path)
+                begin_write(session)
                 seen_paths.add((course.id, relative_path))
                 _, outcome = ingest_document(
-                    session, course, relative_path, md_file.read_text(),
+                    session, course, relative_path, source.read_text(encoding="utf-8"),
                     material_type, settings, embedder,
                 )
                 if outcome == "new":
@@ -416,7 +429,7 @@ def rescan(
     for document in documents:
         if (document.course_id, document.relative_path) in seen_paths:
             continue
-        file_path = settings.courses_dir / document.course.slug / document.relative_path
+        file_path = course_path(settings, document.course.slug, document.relative_path)
         if file_path.exists():
             continue
         if document.deleted_at is not None:

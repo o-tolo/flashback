@@ -33,6 +33,8 @@ def clamp(x: float, lo: float, hi: float) -> float:
 
 
 class FSRSScheduler:
+    version = "bitacora-fsrs-5-v1"
+
     def __init__(self, weights: tuple[float, ...] = DEFAULT_WEIGHTS):
         if len(weights) != 19:
             raise ValueError("FSRS-5 requiere 19 pesos")

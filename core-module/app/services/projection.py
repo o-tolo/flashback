@@ -28,6 +28,7 @@ from ..config import Settings
 from ..models import Document, DocumentChunk, Question
 from .mcq import MCQValidationError, validate_mcq
 from .questions import create_reviewable_question
+from .paths import course_path
 
 QUESTIONS_SUBDIR = Path("output") / "questions"
 logger = logging.getLogger(__name__)
@@ -54,12 +55,12 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 
 def projection_path(document: Document, settings: Settings) -> Path:
     stem = Path(document.relative_path).stem
-    return (settings.courses_dir / document.course.slug / QUESTIONS_SUBDIR
-            / str(document.id) / f"{stem}-questions.md")
+    return course_path(settings, document.course.slug,
+                       f"output/questions/{document.id}/{stem}-questions.md")
 
 
 def _legacy_path(document: Document, settings: Settings) -> Path:
-    return projection_path(document, settings).parent.parent / f"{Path(document.relative_path).stem}-questions.md"
+    return course_path(settings, document.course.slug, f"output/questions/{Path(document.relative_path).stem}-questions.md")
 
 
 def document_questions(session: Session, document: Document) -> list[Question]:
@@ -127,7 +128,7 @@ def repair_projections(bind, settings: Settings, document_ids: list[int] | None 
                 continue
             try:
                 _atomic_write(projection_path(document, settings), _render(session, document))
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 document.projection_error = str(exc)
                 stats["failed"] += 1
                 logger.warning("Proyección pendiente para documento %s: %s", document_id, exc)
@@ -169,7 +170,10 @@ def project_document_questions(session: Session, document: Document, settings: S
 
 
 def read_document_questions(document: Document, settings: Settings) -> list[dict] | None:
-    path = projection_path(document, settings)
+    try:
+        path = projection_path(document, settings)
+    except ValueError as exc:
+        raise ProjectionValidationError(str(exc)) from exc
     if not path.exists():
         path = _legacy_path(document, settings)
     if not path.exists():

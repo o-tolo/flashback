@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..deps import get_scheduler, get_session, get_settings
-from ..models import Document, ReviewLog
+from ..models import Document, ReviewLog, GeneratedArtifact
 from ..scheduler.base import Scheduler
 from ..security import require_role
 from ..services.projection import repair_projections
@@ -51,3 +51,18 @@ def repair_files(session: Session = Depends(get_session), settings: Settings = D
     bind = session.get_bind()
     session.close()
     return repair_projections(bind, settings)
+
+
+@router.get("/artifacts")
+def artifacts(session: Session = Depends(get_session)):
+    rows = session.scalars(select(GeneratedArtifact).where(GeneratedArtifact.projection_dirty.is_(True))).all()
+    return {"pending_count": len(rows), "artifacts": [{"id": a.id, "kind": a.kind,
+            "relative_path": a.relative_path, "error": a.projection_error} for a in rows]}
+
+
+@router.post("/artifacts/repair")
+def repair_generated(session: Session = Depends(get_session), settings: Settings = Depends(get_settings)):
+    from ..services.artifacts import repair_artifacts
+    bind = session.get_bind()
+    session.close()
+    return repair_artifacts(bind, settings)
