@@ -77,3 +77,15 @@ Los resultados finales reproducibles constan en el informe F0–F6.
 
 La PWA y el worker GPU se desarrollan por separado. Quedan fuera recuerdo
 asistido, FSRS en TypeScript y replanificación exacta durante varios días sin Core.
+
+## Bitácora Mobile
+
+La PWA de repaso está en [app-module](app-module/README.md), como proyecto Vue 3
+independiente. Descarga el catálogo mediante Core–Mobile v1, conserva sesiones y
+respuestas en IndexedDB y sincroniza resultados con UUID inmutables. El Core sigue
+siendo la autoridad de FSRS, estadísticas y planificación persistente.
+
+Desde `app-module`: `npm ci`, `npm run dev`. Para compilar y comprobar:
+`npm run check`, `npm run test:e2e` y `npm run test:core`. El navegador usa el proxy
+`/api`; el despliegue instalable requiere HTTPS fuera de localhost. Los requisitos,
+pruebas y límites verificados constan en la documentación del módulo.
