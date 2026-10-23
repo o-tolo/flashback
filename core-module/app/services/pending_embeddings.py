@@ -1,3 +1,6 @@
+## @file pending_embeddings.py
+# @brief Recuperación por lotes de vectorización pendiente con la misma política de deduplicación.
+
 """Reintento diferido sin inferencia local ni procesos en segundo plano."""
 
 from sqlalchemy import select, text
@@ -10,7 +13,20 @@ from .projection import project_document_questions
 from .questions import question_document
 
 
+## @brief Vectoriza preguntas pendientes sin regenerarlas ni reiniciar su memoria.
+# @details Consulta MCQ activas sin embedded_at hasta limit; un vector ya presente solo repara su marcador.
+# Vectoriza el resto por lote y aplica bandas respetando exenciones dedup. Los descartes se suspenden con
+# auditoría; el área gris genera judge_dedup.
+# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @param embedder Adaptador remoto de embeddings; devuelve None cuando la vectorización debe aplazarse.
+# @param limit Máximo de registros o elementos a procesar en esta llamada, sin consumir cupo por descargar.
+# @return Contadores embedded, suspended, judged y pending del lote atendido.
+# @note Hace flush de los efectos pero deja el commit al llamador. Si la GPU no responde conserva pendientes y
+# no bloquea el repaso.
 def retry_questions(session, settings, embedder, limit=100):
+    # pending reúne MCQ activas sin vector; stats separa altas, suspensiones, arbitrajes y contenido aún pendiente.
+    # limit acota el lote y created_at/UUID estabilizan su orden, sin alterar reseñas ni reiniciar estados FSRS.
     stats = {"embedded": 0, "suspended": 0, "judged": 0, "pending": 0}
     pending = []
     for question in session.scalars(select(Question).where(Question.status == "active",
@@ -19,10 +35,12 @@ def retry_questions(session, settings, embedder, limit=100):
             continue
         existing = session.execute(text("SELECT rowid FROM vec_questions WHERE question_id=:id LIMIT 1"), {"id": question.id}).first()
         if existing:
+            # Un vector ya presente solo necesita reparar su marcador, evitando filas duplicadas en vec0.
             question.embedded_at = utcnow()
         else:
             pending.append(question)
     if pending:
+        # La llamada remota agrupa textos; cada vector se compara con los anteriores insertados en esta transacción.
         vectors = embedder.embed([q.payload["statement"] for q in pending])
         if vectors is None:
             stats["pending"] = len(pending)
@@ -30,6 +48,7 @@ def retry_questions(session, settings, embedder, limit=100):
         for question, vector in zip(pending, vectors):
             verdict = classify_embedding(session, vector, question.course_id, settings, candidate_id=question.id)
             if verdict.action == "drop":
+                # El descarte diferido queda auditable y retira la pregunta de su proyección, preservando su progreso.
                 record_judge_decision(session, question, kind="dedup", related_question_id=verdict.related_question_id,
                                       verdict="dropped", reasoning="Deduplicación diferida tras recuperar embeddings")
                 document = question_document(session, question)

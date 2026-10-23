@@ -1,0 +1,824 @@
+{
+  "title": "Banco de preguntas — Inteligencia Artificial",
+  "origin_file": "apuntes_inteligencia_artificial.md",
+  "format_version": 1,
+  "questions": [
+    {
+      "chapter": 1,
+      "topic": "Definición de IA",
+      "statement": "¿Cuál es un rasgo central de los sistemas de inteligencia artificial según la definición citada en los apuntes?",
+      "answer": "Analizar su entorno y actuar con cierta autonomía para alcanzar objetivos",
+      "distractors": [
+        "Poseer conciencia de su propia existencia",
+        "Imitar siempre el razonamiento humano",
+        "Necesitar un robot físico",
+        "Resolver únicamente problemas matemáticos",
+        "Operar siempre sin datos del entorno"
+      ],
+      "explanation": "La definición recoge análisis del entorno, acciones y un grado de autonomía orientado a objetivos.",
+      "id": "a53a9889-b189-5b40-99bb-b722adbf851a",
+      "number": 1
+    },
+    {
+      "chapter": 1,
+      "topic": "Rasgos inteligentes",
+      "statement": "¿Cuál de estas capacidades se presenta como característica de un sistema inteligente?",
+      "answer": "Aprender y desenvolverse autónomamente en entornos complejos",
+      "distractors": [
+        "Utilizar exclusivamente reglas simbólicas",
+        "Tener una cantidad fija de instrucciones",
+        "Memorizar todas las respuestas previamente",
+        "Requerir intervención humana en cada paso",
+        "Evitar cualquier especialización"
+      ],
+      "explanation": "Los apuntes destacan autonomía en entornos complejos, aprendizaje y competencia especializada.",
+      "id": "c39e98ec-e88f-5e94-89fc-41171e2e1de4",
+      "number": 2
+    },
+    {
+      "chapter": 1,
+      "topic": "Historia",
+      "statement": "¿En qué año se sitúa el nacimiento formal de la inteligencia artificial como campo?",
+      "answer": "1956",
+      "distractors": [
+        "1943",
+        "1950",
+        "1957",
+        "1969",
+        "1980"
+      ],
+      "explanation": "Los apuntes sitúan el nacimiento formal de la IA en 1956.",
+      "id": "5b08f237-20bf-5da9-b181-67a80146d7ae",
+      "number": 3
+    },
+    {
+      "chapter": 1,
+      "topic": "Enfoques",
+      "statement": "¿Qué caracteriza al enfoque de la IA centrado en el comportamiento racional?",
+      "answer": "Resolver problemas mediante acciones adecuadas sin necesidad de imitar a las personas",
+      "distractors": [
+        "Reproducir fielmente el funcionamiento biológico de cada neurona",
+        "Superar exclusivamente pruebas de conversación humana",
+        "Copiar los procesos mentales introspectivos",
+        "Programar solo mediante lógica proposicional",
+        "Evitar la evaluación del resultado de las acciones"
+      ],
+      "explanation": "El enfoque racional se interesa por resolver el problema, no por reproducir necesariamente el pensamiento o comportamiento humano.",
+      "id": "c760fe9c-4455-53de-ad2f-6042b9ba4046",
+      "number": 4
+    },
+    {
+      "chapter": 1,
+      "topic": "Test de Turing",
+      "statement": "¿Qué debe determinar el juez en la formulación del test de Turing descrita en los apuntes?",
+      "answer": "Cuál de sus interlocutores es la máquina y cuál es el humano",
+      "distractors": [
+        "Cuál de los interlocutores calcula más rápido",
+        "Cuál de los interlocutores tiene mayor memoria física",
+        "Qué algoritmo de búsqueda emplea cada interlocutor",
+        "Qué interlocutor conoce más lenguajes de programación",
+        "Qué sistema dispone de una GPU"
+      ],
+      "explanation": "El juez se comunica con una máquina y un humano sin señales externas y trata de distinguirlos.",
+      "id": "205b2d6f-f144-57f5-9488-2868a6ee62fc",
+      "number": 5
+    },
+    {
+      "chapter": 1,
+      "topic": "Aproximaciones",
+      "statement": "¿Qué distingue fundamentalmente la aproximación simbólica frente a la subsimbólica?",
+      "answer": "Representa y manipula símbolos explícitos mediante reglas o programas",
+      "distractors": [
+        "Se inspira necesariamente en circuitos neuronales",
+        "Solo acepta imágenes como entrada",
+        "Siempre aprende a partir de datos etiquetados",
+        "No permite representar relaciones lógicas",
+        "Se limita al aprendizaje por refuerzo"
+      ],
+      "explanation": "La IA simbólica modela conocimiento y procesos mediante símbolos; la subsimbólica suele inspirarse en redes de neuronas.",
+      "id": "658476df-bbf3-53a0-9aa1-56ca20ce74af",
+      "number": 6
+    },
+    {
+      "chapter": 1,
+      "topic": "Paradoja de Moravec",
+      "statement": "¿Qué sostiene la paradoja de Moravec?",
+      "answer": "Que ciertas habilidades sensoriales y motoras resultan computacionalmente más difíciles que parte del razonamiento consciente",
+      "distractors": [
+        "Que toda tarea fácil para humanos es fácil para máquinas",
+        "Que el razonamiento formal es siempre el mayor reto computacional",
+        "Que los robots carecen de sensores suficientes",
+        "Que la inteligencia artificial solo puede resolver tareas motrices",
+        "Que el coste de calcular depende exclusivamente de la memoria"
+      ],
+      "explanation": "La paradoja contrapone tareas intuitivas sensorimotoras, costosas computacionalmente, con razonamientos conscientes relativamente fáciles de formalizar.",
+      "id": "1408d2ec-9dba-5092-8fcd-dc867b24b742",
+      "number": 7
+    },
+    {
+      "chapter": 2,
+      "topic": "Espacio de estados",
+      "statement": "En un problema de búsqueda, ¿qué representa el espacio de estados?",
+      "answer": "El conjunto de estados alcanzables desde el inicial aplicando secuencias de operadores",
+      "distractors": [
+        "Solo los estados que cumplen la meta",
+        "Una lista de heurísticas disponibles",
+        "Las soluciones ordenadas por coste",
+        "Las acciones prohibidas del problema",
+        "La memoria física consumida por el algoritmo"
+      ],
+      "explanation": "El espacio de estados reúne todas las configuraciones alcanzables mediante operaciones desde la inicial.",
+      "id": "e809355d-bdbd-56ae-bfcd-76978f63d910",
+      "number": 8
+    },
+    {
+      "chapter": 2,
+      "topic": "Búsqueda en amplitud",
+      "statement": "¿Qué garantiza una búsqueda en amplitud cuando todas las transiciones tienen el mismo coste y existe solución?",
+      "answer": "Encontrar una solución con el menor número de pasos",
+      "distractors": [
+        "Explorar solo una rama cada vez",
+        "Utilizar siempre menos memoria que profundidad",
+        "Encontrar la solución con mayor profundidad",
+        "Explorar únicamente estados evaluados por heurística",
+        "Evitar registrar estados visitados en todos los problemas"
+      ],
+      "explanation": "BFS examina primero niveles menos profundos; con coste uniforme por paso, la primera meta tiene profundidad mínima.",
+      "id": "2d37c0c1-a856-5050-bf8b-420c6242c059",
+      "number": 9
+    },
+    {
+      "chapter": 2,
+      "topic": "Búsqueda en profundidad",
+      "statement": "¿Cuál es la principal ventaja de la búsqueda en profundidad frente a la amplitud que subrayan los apuntes?",
+      "answer": "Necesita normalmente menos memoria para mantener la exploración",
+      "distractors": [
+        "Siempre encuentra una solución óptima",
+        "Examina antes los estados de menor coste",
+        "Es completa incluso en espacios infinitos sin precauciones",
+        "No necesita una condición de parada",
+        "Elimina la necesidad de operadores"
+      ],
+      "explanation": "La profundidad almacena esencialmente el camino y alternativas pendientes, en lugar de toda la frontera por niveles.",
+      "id": "242851fb-7114-5e45-b681-35bec9e353b8",
+      "number": 10
+    },
+    {
+      "chapter": 2,
+      "topic": "Propiedades de búsqueda",
+      "statement": "¿Qué propiedad define una estrategia de búsqueda completa?",
+      "answer": "Que encuentra una solución si existe, bajo las hipótesis de la estrategia",
+      "distractors": [
+        "Que encuentra siempre la solución más barata",
+        "Que visita cada estado exactamente una vez",
+        "Que utiliza memoria constante",
+        "Que opera sin condiciones de parada",
+        "Que la heurística nunca sobreestima el coste"
+      ],
+      "explanation": "Completitud y optimalidad son propiedades diferentes: la primera se refiere a encontrar alguna solución.",
+      "id": "c3a685dd-0a89-5896-a7e7-d36e55c78e37",
+      "number": 11
+    },
+    {
+      "chapter": 2,
+      "topic": "Búsqueda bidireccional",
+      "statement": "¿Qué requisito práctico destaca el material para poder realizar una búsqueda bidireccional?",
+      "answer": "Disponer de un estado objetivo desde el que iniciar la búsqueda inversa",
+      "distractors": [
+        "Conocer el coste de todos los caminos posibles",
+        "Que todas las aristas tengan peso negativo",
+        "Disponer necesariamente de una heurística admisible",
+        "Que el factor de ramificación sea uno",
+        "Que el grafo sea un árbol binario"
+      ],
+      "explanation": "La búsqueda bidireccional avanza desde inicio y objetivo y busca el encuentro de ambas exploraciones.",
+      "id": "1ef49393-d18d-535d-a458-d2739ca9d50f",
+      "number": 12
+    },
+    {
+      "chapter": 2,
+      "topic": "Función de evaluación",
+      "statement": "En la función de evaluación f(n) = g(n) + h(n), ¿qué representa g(n)?",
+      "answer": "El coste acumulado desde el estado inicial hasta n",
+      "distractors": [
+        "La estimación del coste desde n hasta la meta",
+        "La profundidad máxima permitida",
+        "El número de nodos en memoria",
+        "El factor de ramificación",
+        "La probabilidad de que n sea meta"
+      ],
+      "explanation": "g(n) es el coste conocido del camino recorrido; h(n) estima el coste restante.",
+      "id": "ca71d45d-da49-5c45-b9ef-a817697f3e15",
+      "number": 13
+    },
+    {
+      "chapter": 2,
+      "topic": "Búsqueda avara",
+      "statement": "¿Cuál es la característica de la búsqueda avara descrita en los apuntes?",
+      "answer": "Escoger según la estimación heurística h(n), ignorando el coste previo g(n)",
+      "distractors": [
+        "Minimizar exclusivamente la cantidad de nodos en memoria",
+        "Utilizar siempre f(n)=g(n)+h(n)",
+        "Evitar las funciones heurísticas",
+        "Expandir estados en orden creciente de g(n)",
+        "Recorrer necesariamente todo el grafo"
+      ],
+      "explanation": "La búsqueda avara atiende a h(n); puede escoger un camino prometedor desde allí pero caro desde el inicio.",
+      "id": "01b45626-7eda-50c2-9df7-7e343eb04456",
+      "number": 14
+    },
+    {
+      "chapter": 2,
+      "topic": "Heurísticas admisibles",
+      "statement": "Para minimizar el coste, ¿cuándo es admisible una heurística h(n)?",
+      "answer": "Cuando nunca sobreestima el coste mínimo real que falta hasta la meta",
+      "distractors": [
+        "Cuando nunca subestima el coste mínimo real",
+        "Cuando coincide necesariamente con el coste real",
+        "Cuando es siempre cero en todos los estados",
+        "Cuando crece con el número de nodos explorados",
+        "Cuando su valor es siempre mayor que g(n)"
+      ],
+      "explanation": "Una heurística optimista constituye un límite inferior del coste restante, propiedad utilizada para justificar optimalidad en A*.",
+      "id": "9b653fe0-29af-52bb-b6a6-bdf720b3d84a",
+      "number": 15
+    },
+    {
+      "chapter": 3,
+      "topic": "Componentes de sistemas expertos",
+      "statement": "¿Qué componente almacena los datos concretos del caso que un sistema experto está resolviendo?",
+      "answer": "La base de hechos o memoria de trabajo",
+      "distractors": [
+        "La base de conocimiento general",
+        "El mecanismo de inferencia",
+        "El conjunto de reglas del dominio exclusivamente",
+        "El módulo de preentrenamiento neuronal",
+        "La función heurística de búsqueda"
+      ],
+      "explanation": "La base de hechos contiene información específica y cambiante del caso tratado.",
+      "id": "a7d2b628-fd6e-5639-aea3-327c2b9d6799",
+      "number": 16
+    },
+    {
+      "chapter": 3,
+      "topic": "Base de conocimiento",
+      "statement": "¿Qué contiene principalmente la base de conocimiento de un sistema experto?",
+      "answer": "Conocimiento general y utilizable para resolver problemas del dominio",
+      "distractors": [
+        "Solo los datos observados del paciente actual",
+        "Las respuestas ya dadas por el usuario",
+        "El estado de la interfaz gráfica",
+        "Las conexiones físicas entre sensores",
+        "Una copia de todos los cálculos intermedios"
+      ],
+      "explanation": "La base de conocimiento representa saber del dominio; los hechos son particulares del caso.",
+      "id": "1eebcf4c-1e72-55d6-956a-4bd123351ce6",
+      "number": 17
+    },
+    {
+      "chapter": 3,
+      "topic": "Motor de inferencia",
+      "statement": "¿Qué función desempeña el mecanismo de razonamiento de un sistema experto?",
+      "answer": "Aplicar conocimiento general a hechos particulares para inferir conclusiones",
+      "distractors": [
+        "Reemplazar las reglas por datos aleatorios",
+        "Convertir conocimiento experto en hardware",
+        "Almacenar exclusivamente resultados históricos",
+        "Seleccionar el modelo de GPU apropiado",
+        "Reducir el tamaño de una imagen antes de analizarla"
+      ],
+      "explanation": "El razonamiento automático combina hechos y reglas para obtener conclusiones.",
+      "id": "88e77978-6b3e-533a-a0e0-b69cc403f25c",
+      "number": 18
+    },
+    {
+      "chapter": 3,
+      "topic": "Reglas de producción",
+      "statement": "¿Cuál de estas expresiones representa la estructura típica de una regla de producción?",
+      "answer": "SI se cumple una condición, ENTONCES ejecutar una acción o derivar un hecho",
+      "distractors": [
+        "MIENTRAS no exista meta, ordenar todos los hechos por fecha",
+        "PARA cada usuario, reiniciar todas las reglas",
+        "SUMAR los hechos y DIVIDIR por el número de reglas",
+        "ORDENAR el conocimiento por coste heurístico",
+        "ELEGIR aleatoriamente un consecuente sin condición"
+      ],
+      "explanation": "Los apuntes formulan las reglas de producción como SE situación ENTÓN acción.",
+      "id": "b6bcbe0a-7391-5bf5-8d45-f20fbe1e5c9e",
+      "number": 19
+    },
+    {
+      "chapter": 3,
+      "topic": "Encadenamiento hacia delante",
+      "statement": "¿Qué caracteriza al encadenamiento hacia delante?",
+      "answer": "Parte de hechos conocidos y aplica reglas para derivar nuevas conclusiones",
+      "distractors": [
+        "Parte siempre de una hipótesis y busca demostrar sus premisas",
+        "Solo funciona con redes neuronales",
+        "Elimina la base de hechos al aplicar una regla",
+        "No necesita comprobar antecedentes",
+        "Sustituye reglas por estimaciones numéricas"
+      ],
+      "explanation": "Es un razonamiento guiado por datos: los hechos activan reglas y sus consecuencias pueden activar otras.",
+      "id": "8135c4b8-f469-5f0b-b1a4-829a35378469",
+      "number": 20
+    },
+    {
+      "chapter": 3,
+      "topic": "Encadenamiento hacia atrás",
+      "statement": "En un sistema de diagnóstico, ¿qué describe mejor el encadenamiento hacia atrás?",
+      "answer": "Partir de un diagnóstico hipotético y comprobar las condiciones que lo justificarían",
+      "distractors": [
+        "Generar todos los diagnósticos posibles antes de recibir datos",
+        "Clasificar pacientes según sus imágenes",
+        "Aplicar reglas sin un objetivo final",
+        "Descartar automáticamente toda regla con dos antecedentes",
+        "Calcular primero la distancia euclídea entre pacientes"
+      ],
+      "explanation": "Es razonamiento dirigido por una meta: para demostrarla se verifican las premisas de las reglas pertinentes.",
+      "id": "ff9d7e14-bd27-5c71-9466-0ece319ab3aa",
+      "number": 21
+    },
+    {
+      "chapter": 3,
+      "topic": "Principio de refracción",
+      "statement": "¿Para qué se emplea el principio de refracción en el razonamiento mediante reglas?",
+      "answer": "Para impedir aplicar reiteradamente la misma regla sobre las mismas condiciones",
+      "distractors": [
+        "Para hacer que toda regla sea irreversible",
+        "Para descartar todas las reglas conflictivas",
+        "Para elegir siempre la regla más antigua",
+        "Para asegurar la optimalidad de una búsqueda A*",
+        "Para reemplazar los hechos por probabilidades"
+      ],
+      "explanation": "El principio de refracción evita repeticiones improductivas de una misma activación.",
+      "id": "a6a7a066-61ac-59a9-9050-c5db0717f7bb",
+      "number": 22
+    },
+    {
+      "chapter": 4,
+      "topic": "Lógica proposicional",
+      "statement": "¿Qué limitación de expresividad de la lógica proposicional destacan los apuntes?",
+      "answer": "No representa directamente categorías de individuos mediante variables y cuantificadores",
+      "distractors": [
+        "No permite la negación",
+        "No puede formular implicaciones",
+        "Requiere necesariamente redes neuronales",
+        "Impide distinguir verdadero y falso",
+        "Solo funciona sobre magnitudes continuas"
+      ],
+      "explanation": "Para hablar de individuos variables y clases se necesitan mecanismos más expresivos, como la lógica de predicados.",
+      "id": "10dadca0-e8e1-50cf-9274-79da7536cfc9",
+      "number": 23
+    },
+    {
+      "chapter": 4,
+      "topic": "Modus ponens",
+      "statement": "Si se conocen P y P → Q, ¿qué conclusión permite obtener el modus ponens?",
+      "answer": "Q",
+      "distractors": [
+        "¬P",
+        "¬Q",
+        "P ∧ ¬Q",
+        "Q → P",
+        "P ↔ ¬Q"
+      ],
+      "explanation": "El modus ponens permite inferir el consecuente cuando se cumple el antecedente de una implicación.",
+      "id": "0188357b-559e-5daf-8d80-b786900228b6",
+      "number": 24
+    },
+    {
+      "chapter": 4,
+      "topic": "Modus tollens",
+      "statement": "Si se conocen P → Q y ¬Q, ¿qué conclusión permite obtener el modus tollens?",
+      "answer": "¬P",
+      "distractors": [
+        "P",
+        "Q",
+        "P ∧ Q",
+        "Q → P",
+        "¬P → Q"
+      ],
+      "explanation": "Si Q no se cumple y P implicaría Q, entonces P no puede cumplirse.",
+      "id": "08a94e20-5a60-5a40-b9f8-2d6b4ff60625",
+      "number": 25
+    },
+    {
+      "chapter": 4,
+      "topic": "Lógica difusa",
+      "statement": "¿Qué permite representar una pertenencia difusa en lugar de la pertenencia clásica?",
+      "answer": "Grados intermedios de pertenencia a un conjunto",
+      "distractors": [
+        "Solo valores verdadero o falso",
+        "Únicamente sucesos ordenados por tiempo",
+        "Exclusivamente relaciones entre dos predicados",
+        "Siempre probabilidades condicionadas sobre individuos",
+        "Únicamente afirmaciones que nunca podrán revisarse"
+      ],
+      "explanation": "Los conjuntos difusos permiten grados de pertenencia como los de conceptos graduales del lenguaje natural.",
+      "id": "cdb49bd1-e0e3-5f8e-9a6f-331c32ee61b8",
+      "number": 26
+    },
+    {
+      "chapter": 4,
+      "topic": "Lógicas no monótonas",
+      "statement": "¿Por qué son relevantes las lógicas no monótonas en sistemas basados en conocimiento?",
+      "answer": "Permiten revisar conclusiones anteriores cuando aparece nueva información",
+      "distractors": [
+        "Garantizan que ninguna conclusión se retire jamás",
+        "Sustituyen todos los hechos por grados entre cero y uno",
+        "Impiden utilizar reglas con negación",
+        "Permiten resolver solamente problemas lineales",
+        "Exigen que todos los conocimientos sean atemporales"
+      ],
+      "explanation": "Nuevas evidencias pueden invalidar conclusiones y exigir revisar inferencias dependientes.",
+      "id": "2cf87ca3-59bb-58e3-8879-872685874f0b",
+      "number": 27
+    },
+    {
+      "chapter": 4,
+      "topic": "Redes semánticas",
+      "statement": "¿Qué mecanismo facilitan las redes semánticas cuando se define una subcategoría de otra?",
+      "answer": "La herencia de propiedades de categorías más generales",
+      "distractors": [
+        "El cálculo de gradientes neuronales",
+        "La conversión automática a código máquina",
+        "La eliminación de todas las relaciones entre conceptos",
+        "El entrenamiento exclusivamente supervisado",
+        "La asignación aleatoria de predicados"
+      ],
+      "explanation": "Las redes semánticas organizan conceptos y relaciones, permitiendo heredar propiedades sin repetirlas.",
+      "id": "10d60463-2102-576b-8af5-8b877eacc79f",
+      "number": 28
+    },
+    {
+      "chapter": 5,
+      "topic": "Neurona artificial",
+      "statement": "¿Qué elementos intervienen en el modelo básico de neurona artificial de los apuntes?",
+      "answer": "Entradas ponderadas, agregación, función de activación y salida",
+      "distractors": [
+        "Una base de hechos, reglas y motor de inferencia",
+        "Un grafo de estados, operadores y prueba de meta",
+        "Un vector de distancias sin activación",
+        "Una cola FIFO y un puntero de retorno",
+        "Un árbol de decisión sin parámetros ajustables"
+      ],
+      "explanation": "La neurona combina entradas mediante pesos y aplica una activación para producir su salida.",
+      "id": "10e6b304-1446-54a6-b58d-c94cabcf43e4",
+      "number": 29
+    },
+    {
+      "chapter": 5,
+      "topic": "Función escalón",
+      "statement": "En una neurona binaria de McCulloch y Pitts, ¿cuál es la salida si z ≥ 0 usando la función escalón descrita?",
+      "answer": "1",
+      "distractors": [
+        "0",
+        "-1",
+        "z",
+        "1/(1+e^(-z))",
+        "No tiene salida definida"
+      ],
+      "explanation": "Los apuntes definen la salida binaria como 1 cuando z es no negativo, y 0 en caso contrario.",
+      "id": "eaf82c14-8815-5e38-962f-aab0180e0735",
+      "number": 30
+    },
+    {
+      "chapter": 5,
+      "topic": "ReLU",
+      "statement": "¿Cuál es la salida de una neurona ReLU cuando su entrada neta es negativa?",
+      "answer": "0",
+      "distractors": [
+        "El mismo valor negativo",
+        "1",
+        "La mitad del valor absoluto",
+        "La sigmoide de la entrada",
+        "El cuadrado de la entrada"
+      ],
+      "explanation": "La activación rectificada toma máximo(0,z); corta las entradas negativas.",
+      "id": "379846fb-2e9b-5547-b3b9-d11d87f1e752",
+      "number": 31
+    },
+    {
+      "chapter": 5,
+      "topic": "Sigmoide",
+      "statement": "¿Qué propiedad hace útil la función sigmoide para la clasificación?",
+      "answer": "Produce valores continuos acotados entre 0 y 1",
+      "distractors": [
+        "Solo puede devolver 0 o 1 exactamente",
+        "Es una función escalón no derivable",
+        "No depende de su entrada",
+        "Tiene siempre salida negativa",
+        "Genera exclusivamente números enteros"
+      ],
+      "explanation": "La sigmoide transforma la entrada en una salida suave entre cero y uno, útil como puntuación o estimación de clase.",
+      "id": "4b7e61df-8504-514e-b30b-a89d4cc620e5",
+      "number": 32
+    },
+    {
+      "chapter": 5,
+      "topic": "Frontera de decisión",
+      "statement": "¿Qué forma tiene la frontera de decisión de un clasificador formado por una neurona lineal con dos entradas y activación de umbral?",
+      "answer": "Una recta",
+      "distractors": [
+        "Una circunferencia cualquiera",
+        "Una curva cerrada arbitraria",
+        "Dos parábolas desconectadas",
+        "Una nube de puntos sin frontera",
+        "Una espiral"
+      ],
+      "explanation": "La ecuación w1·x1 + w2·x2 + b = 0 define una recta en dos dimensiones.",
+      "id": "ecf90980-dad1-5d1b-9d5e-6cd12fd91aa3",
+      "number": 33
+    },
+    {
+      "chapter": 5,
+      "topic": "Perceptrón",
+      "statement": "¿Qué significa η en la regla de actualización de pesos del perceptrón?",
+      "answer": "La tasa o coeficiente de aprendizaje",
+      "distractors": [
+        "El número total de ejemplos del conjunto de entrenamiento",
+        "El error de clasificación ya acumulado",
+        "La salida deseada de la neurona",
+        "La función de activación",
+        "La cantidad de capas ocultas"
+      ],
+      "explanation": "η controla la magnitud del ajuste de pesos en cada iteración.",
+      "id": "ec23c4b4-c57a-5dad-910c-ca68bb89d7be",
+      "number": 34
+    },
+    {
+      "chapter": 5,
+      "topic": "Separabilidad lineal",
+      "statement": "¿Por qué un perceptrón de una sola capa no puede representar la función XOR?",
+      "answer": "Porque las clases de XOR no son separables mediante una única frontera lineal",
+      "distractors": [
+        "Porque XOR tiene cuatro valores de entrada posibles",
+        "Porque el perceptrón solo admite entradas booleanas",
+        "Porque XOR necesita una función de coste convexa",
+        "Porque la salida de XOR siempre es real",
+        "Porque no existe ningún conjunto de entrenamiento para XOR"
+      ],
+      "explanation": "La tabla XOR no puede dividirse mediante una recta en el plano de dos entradas; hace falta composición no lineal multicapa.",
+      "id": "04765fe7-82ab-55a5-a107-b83e9343c1fb",
+      "number": 35
+    },
+    {
+      "chapter": 6,
+      "topic": "Definición ETP",
+      "statement": "Según la definición de aprendizaje automático utilizada en los apuntes, ¿cuándo aprende un programa?",
+      "answer": "Cuando mejora su rendimiento P en una tarea T gracias a la experiencia E",
+      "distractors": [
+        "Cuando incrementa su memoria RAM independientemente del resultado",
+        "Cuando necesita menos líneas de código para compilar",
+        "Cuando su interfaz se vuelve más sencilla",
+        "Cuando evita medir su desempeño",
+        "Cuando realiza una tarea una sola vez sin experiencia"
+      ],
+      "explanation": "La definición articula experiencia E, tarea T y una medida de rendimiento P cuya mejora constituye aprendizaje.",
+      "id": "0674fdb0-9b27-5344-9e26-665f58dc3091",
+      "number": 36
+    },
+    {
+      "chapter": 6,
+      "topic": "Aprendizaje supervisado",
+      "statement": "¿Cuál es el rasgo distintivo del aprendizaje supervisado?",
+      "answer": "Disponer de ejemplos de entrenamiento con salidas esperadas asociadas",
+      "distractors": [
+        "Utilizar datos sin ningún tipo de etiqueta y buscar grupos",
+        "Recibir únicamente recompensas después de actuar",
+        "No necesitar una medida de error",
+        "Trabajar necesariamente con redes recurrentes",
+        "Rechazar cualquier conjunto de entrenamiento"
+      ],
+      "explanation": "En supervisado se aprende una correspondencia entre entradas y salidas etiquetadas.",
+      "id": "9a957d14-1cc6-5398-8b3c-ce2be2533def",
+      "number": 37
+    },
+    {
+      "chapter": 6,
+      "topic": "Aprendizaje por refuerzo",
+      "statement": "¿Qué señal guía el aprendizaje por refuerzo según los apuntes?",
+      "answer": "Recompensas o penalizaciones asociadas al comportamiento",
+      "distractors": [
+        "Etiquetas correctas de cada dato en todos los pasos",
+        "Distancias fijas entre centroides",
+        "Un listado completo de reglas lógicas",
+        "Errores en una regresión lineal únicamente",
+        "Un conjunto de pares entrada-salida sin interacción"
+      ],
+      "explanation": "En aprendizaje por refuerzo se informa sobre lo favorable o desfavorable de determinadas decisiones.",
+      "id": "14e96f5e-44e9-5bb3-940e-5fe8c660cc6b",
+      "number": 38
+    },
+    {
+      "chapter": 6,
+      "topic": "Clasificación vs regresión",
+      "statement": "En el ejemplo de una inmobiliaria, ¿qué tipo de problema es estimar el precio de una vivienda a partir de su superficie?",
+      "answer": "Regresión",
+      "distractors": [
+        "Clasificación binaria",
+        "Agrupamiento no supervisado",
+        "Encadenamiento hacia atrás",
+        "Búsqueda en anchura",
+        "Deducción proposicional"
+      ],
+      "explanation": "Predecir un precio numérico continuo es regresión, no asignación de categorías.",
+      "id": "3b4422d9-5ca6-5052-a302-1a8dee8a9133",
+      "number": 39
+    },
+    {
+      "chapter": 6,
+      "topic": "Error cuadrático medio",
+      "statement": "¿Por qué se elevan al cuadrado las diferencias entre predicción y valor real en el error cuadrático medio?",
+      "answer": "Para penalizar los errores sin que diferencias de signo opuesto se cancelen",
+      "distractors": [
+        "Para forzar que las predicciones sean siempre positivas",
+        "Para convertir cada ejemplo en una clase binaria",
+        "Para eliminar toda sensibilidad a valores extremos",
+        "Para imponer que la función sea sigmoidal",
+        "Para sustituir el número de ejemplos por su cuadrado"
+      ],
+      "explanation": "El cuadrado elimina la cancelación por signo y penaliza con más fuerza desviaciones grandes.",
+      "id": "8fa34c30-9b0a-5e66-9f56-700191cd3b2d",
+      "number": 40
+    },
+    {
+      "chapter": 6,
+      "topic": "Descenso de gradiente",
+      "statement": "¿Qué pretende conseguir una actualización mediante descenso de gradiente?",
+      "answer": "Mover los parámetros en dirección opuesta al gradiente para reducir el coste",
+      "distractors": [
+        "Aumentar siempre la función de coste",
+        "Fijar todos los parámetros a cero en cada iteración",
+        "Seleccionar una muestra sin calcular pérdida",
+        "Cambiar las etiquetas originales",
+        "Buscar la clase con mayor probabilidad sin ajustar parámetros"
+      ],
+      "explanation": "El gradiente indica la dirección de mayor aumento local; restarlo persigue disminuir el valor de la función de coste.",
+      "id": "096bf500-5d5c-531e-a320-c2a40e282b85",
+      "number": 41
+    },
+    {
+      "chapter": 6,
+      "topic": "Tasa de aprendizaje",
+      "statement": "¿Qué riesgo existe si la tasa de aprendizaje del descenso de gradiente es demasiado grande?",
+      "answer": "Que el proceso oscile o no converja",
+      "distractors": [
+        "Que el algoritmo deje de tener variables de entrada",
+        "Que la función de coste sea necesariamente lineal",
+        "Que todas las salidas se vuelvan discretas",
+        "Que el conjunto de entrenamiento pierda ejemplos",
+        "Que el modelo pase automáticamente a ser no supervisado"
+      ],
+      "explanation": "Una tasa excesiva puede sobrepasar repetidamente la región del mínimo y provocar inestabilidad.",
+      "id": "62326148-588b-5b79-ae3b-18644296330b",
+      "number": 42
+    },
+    {
+      "chapter": 6,
+      "topic": "Regresión logística",
+      "statement": "¿Qué función se utiliza en los apuntes para obtener salidas acotadas entre 0 y 1 en regresión logística?",
+      "answer": "La sigmoide",
+      "distractors": [
+        "La función identidad",
+        "La función escalón exclusivamente",
+        "La distancia Manhattan",
+        "El producto escalar sin transformación",
+        "La media aritmética de etiquetas"
+      ],
+      "explanation": "La hipótesis de regresión logística emplea la sigmoide para dar una salida interpretable en clasificación binaria.",
+      "id": "3bea2175-a42e-574d-be56-04ab62cf4ed6",
+      "number": 43
+    },
+    {
+      "chapter": 6,
+      "topic": "Sobreaprendizaje",
+      "statement": "¿Qué caracteriza al sobreaprendizaje de un modelo?",
+      "answer": "Ajustarse demasiado al entrenamiento y generalizar mal a datos nuevos",
+      "distractors": [
+        "Tener necesariamente un error alto sobre entrenamiento y prueba",
+        "Usar muy pocas variables y no converger nunca",
+        "Entrenar sin función de coste",
+        "Resolver un problema sin etiquetas",
+        "Minimizar la complejidad del modelo en exceso"
+      ],
+      "explanation": "Overfitting significa capturar peculiaridades del entrenamiento que no representan bien casos no vistos.",
+      "id": "05f6b082-7d2d-53c0-b18f-bd25428d1662",
+      "number": 44
+    },
+    {
+      "chapter": 7,
+      "topic": "Necesidad de multicapa",
+      "statement": "¿Qué capacidad aportan las redes multicapa frente a un clasificador monocapa con frontera lineal?",
+      "answer": "Representar fronteras de decisión no lineales mediante composición de neuronas",
+      "distractors": [
+        "Eliminar por completo la necesidad de datos de entrenamiento",
+        "Garantizar que el entrenamiento siempre encuentra el óptimo global",
+        "Prescindir de funciones de activación",
+        "Evitar todos los errores de generalización",
+        "Interpretar siempre cada peso de forma intuitiva"
+      ],
+      "explanation": "Varias capas con activaciones apropiadas permiten construir funciones de clasificación no lineales.",
+      "id": "ecf1bf9b-92c1-5c22-9250-a5880f1fda1c",
+      "number": 45
+    },
+    {
+      "chapter": 7,
+      "topic": "Retropropagación",
+      "statement": "¿Para qué se utiliza la retropropagación del error durante el entrenamiento de una red multicapa?",
+      "answer": "Calcular cómo contribuyen los pesos de las distintas capas al error para actualizarlos",
+      "distractors": [
+        "Elegir automáticamente la cantidad de datos de entrenamiento",
+        "Sustituir todos los pesos por reglas simbólicas",
+        "Ejecutar inferencia sin entradas",
+        "Medir solamente la precisión final sin cambiar parámetros",
+        "Evitar evaluar derivadas de funciones de activación"
+      ],
+      "explanation": "Backpropagation propaga señales de error desde la salida hacia capas anteriores para calcular actualizaciones de los pesos.",
+      "id": "c12bd24d-ee0b-5d84-ad79-378a2ad1d7ea",
+      "number": 46
+    },
+    {
+      "chapter": 7,
+      "topic": "Capa oculta",
+      "statement": "¿Por qué el error de una neurona oculta depende de varias neuronas de la capa siguiente?",
+      "answer": "Porque su salida puede contribuir a los errores de todas las neuronas que reciben sus conexiones",
+      "distractors": [
+        "Porque las neuronas ocultas no tienen pesos",
+        "Porque todas las neuronas de salida siempre generan la misma respuesta",
+        "Porque el error no depende de las conexiones",
+        "Porque el gradiente se calcula solo en la entrada",
+        "Porque las salidas de la red son independientes de sus capas ocultas"
+      ],
+      "explanation": "Cada conexión hacia la capa siguiente transmite parte de la influencia de esa neurona oculta en el error global.",
+      "id": "68ea3539-842a-56f4-b037-f6f65da229f9",
+      "number": 47
+    },
+    {
+      "chapter": 7,
+      "topic": "Derivabilidad",
+      "statement": "¿Por qué se requieren derivadas en el método de retropropagación descrito?",
+      "answer": "Para aplicar la regla de la cadena al calcular cómo cambia el error con los pesos",
+      "distractors": [
+        "Para garantizar que cualquier función es lineal",
+        "Para eliminar los conjuntos de entrenamiento",
+        "Para computar distancias Manhattan entre clases",
+        "Para ordenar ejemplos por fecha",
+        "Para evitar el cálculo de funciones de coste"
+      ],
+      "explanation": "La retropropagación aplica la regla de la cadena a composiciones de funciones para calcular gradientes.",
+      "id": "80025031-b819-5ed1-b110-af3f5f01551f",
+      "number": 48
+    },
+    {
+      "chapter": 7,
+      "topic": "Explicabilidad",
+      "statement": "¿Qué dificultad interpretativa destacan los apuntes sobre las redes profundas?",
+      "answer": "Sus decisiones pueden depender de patrones repartidos entre muchos parámetros difíciles de interpretar",
+      "distractors": [
+        "Solo pueden aprender criterios escritos como reglas lógicas",
+        "No admiten ningún parámetro entrenable",
+        "Sus salidas carecen de toda relación con las entradas",
+        "Es imposible calcular el error de salida",
+        "Toda neurona representa explícitamente un concepto humano"
+      ],
+      "explanation": "La información aprendida está distribuida en pesos y activaciones, por lo que atribuir una decisión a una causa simple resulta difícil.",
+      "id": "506f89ad-a061-573a-8950-185f2b80ab7a",
+      "number": 49
+    },
+    {
+      "chapter": 8,
+      "topic": "Ética y seguridad",
+      "statement": "¿Cuál de estos riesgos se menciona explícitamente al hablar de las repercusiones de la IA?",
+      "answer": "Impactos sobre la privacidad y la seguridad física o psicológica",
+      "distractors": [
+        "La desaparición necesaria de todo trabajo humano",
+        "La imposibilidad matemática de usar redes neuronales",
+        "La eliminación completa del error humano",
+        "La necesidad de usar siempre hardware especializado",
+        "La desaparición automática de los sesgos sociales"
+      ],
+      "explanation": "El capítulo de ética menciona efectos sobre privacidad, seguridad física y seguridad psicológica.",
+      "id": "30c3e306-d566-5ff0-9eb4-79ba5653a184",
+      "number": 50
+    },
+    {
+      "chapter": 8,
+      "topic": "Vehículos autónomos",
+      "statement": "¿Qué dilema ético presentan los apuntes mediante el ejemplo de vehículos autónomos?",
+      "answer": "Cómo decidir entre alternativas que pueden causar daño, como proteger ocupantes o minimizar víctimas",
+      "distractors": [
+        "Cómo elegir el algoritmo más rápido para ordenar carreteras",
+        "Cómo reducir el consumo eléctrico de un centro de datos",
+        "Cómo entrenar un perceptrón con XOR",
+        "Cómo calcular la distancia Manhattan de un trayecto",
+        "Cómo representar un mapa mediante lógica proposicional"
+      ],
+      "explanation": "El ejemplo plantea conflictos entre posibles criterios de seguridad cuando ninguna opción evita necesariamente todo daño.",
+      "id": "b0211a0d-f320-50f2-9571-f884f3608ab2",
+      "number": 51
+    }
+  ],
+  "origin_sha256": "c8c798ab03ac66f8403368e2d049db396b5edef1e80605f2cf96b981c80d19b4"
+}
