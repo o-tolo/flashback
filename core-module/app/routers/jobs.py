@@ -24,28 +24,23 @@ router = APIRouter(
 
 
 ## @brief Identifica al worker que reclama trabajo.
-# @details La identidad textual debe contener algún carácter no vacío y medir entre 1 y 120 caracteres; el
-# servicio la usa como dueño del lease.
+# @details worker_id identifica al dueño de la reserva y debe contener texto entre 1 y 120 caracteres.
 class ClaimRequest(BaseModel):
-    # worker_id identifica al dueño del lease; debe contener texto y se conserva en heartbeat/release/result.
     ## @brief Identificador de 1–120 caracteres con contenido no vacío, que quedará registrado como dueño del
     # claim.
     worker_id: str = Field(min_length=1, max_length=120, pattern=r"\S")
 
 
 ## @brief Identifica al dueño al renovar o liberar una reserva.
-# @details Comparte la validación de worker_id con claim para mantener el mismo contrato en todas las
-# operaciones de lease.
+# @details worker_id debe coincidir con el dueño guardado para renovar o liberar el trabajo.
 class WorkerRequest(BaseModel):
     ## @brief Worker que debe coincidir con claimed_by para heartbeat o release.
     worker_id: str = Field(min_length=1, max_length=120, pattern=r"\S")
 
 
 ## @brief Transporta la identidad del autor y el resultado específico del trabajo.
-# @details El sobre solo exige un objeto result; process_result valida el contenido según el tipo de job antes
-# de confirmar cualquier efecto.
+# @details Incluye worker_id y result; el pipeline valida result según el tipo de trabajo.
 class ResultRequest(BaseModel):
-    # result mantiene el sobre genérico; cada tipo de trabajo valida su estructura antes de confirmar efectos.
     ## @brief Worker que entrega el resultado y queda registrado al marcar done, aunque el lease haya vencido.
     worker_id: str = Field(min_length=1, max_length=120, pattern=r"\S")
     ## @brief Objeto JSON: preguntas, veredicto o Markdown según el tipo de trabajo persistido.
@@ -53,13 +48,11 @@ class ResultRequest(BaseModel):
 
 
 ## @brief Construye el snapshot de trabajo que recibe el worker.
-# @details Incluye identidad, tipo, procedencia, payload, prioridad, intentos y vencimiento. lease_expires_at
-# mantiene el formato histórico UTC sin offset para compatibilidad.
-# @param job Trabajo persistido cuyo tipo, origen y payload determinan el contrato que se aplica.
+# @details Incluye payload, prioridad, intentos y vencimiento. Conserva la fecha UTC sin offset del contrato
+# worker.
+# @param job Trabajo reservado que se envía al worker.
 # @return Diccionario del contrato worker, sin campos internos de error o auditoría.
 def serialize_job(job: Job) -> dict:
-    # payload contiene el snapshot entregado al worker; attempts y lease_expires_at permiten gestionar su reserva.
-    # La fecha de lease conserva el formato histórico UTC sin offset por compatibilidad con workers existentes.
     return {
         "id": job.id,
         "type": job.type,
@@ -75,11 +68,10 @@ def serialize_job(job: Job) -> dict:
 
 
 ## @brief Entrega y reserva el siguiente trabajo disponible para el worker.
-# @details La selección atómica y recuperación de leases se resuelven en el servicio de cola; esta ruta no
-# ejecuta inferencia ni cambia el contrato del payload.
-# @param body Cuerpo validado por el DTO de la ruta; sus campos determinan la operación solicitada.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @details Solicita la siguiente reserva al servicio de cola; si no hay pendientes, devuelve job=null.
+# @param body worker_id que recibirá la reserva.
+# @param session Sesión con la que el servicio reserva y confirma el trabajo.
+# @param settings Duración del lease y máximo de intentos.
 # @return Objeto job con snapshot reservado, o job=null si la cola no tiene pendientes.
 @router.post("/claim")
 def claim(
@@ -87,7 +79,6 @@ def claim(
     session: Session = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ):
-    # El servicio reserva atómicamente y devuelve job=null si no hay pendientes, permitiendo polling del worker.
     job = job_service.claim(session, body.worker_id, settings)
     if job is None:
         return {"job": None}
@@ -95,12 +86,11 @@ def claim(
 
 
 ## @brief Renueva la reserva de un trabajo que sigue perteneciendo al worker.
-# @details Solo procede si existe, está claimed y coincide claimed_by. Devuelve el nuevo vencimiento
-# confirmado por el servicio.
+# @details Renueva el trabajo si sigue claimed por el worker indicado.
 # @param job_id Identificador entero del trabajo almacenado en la cola.
-# @param body Cuerpo validado por el DTO de la ruta; sus campos determinan la operación solicitada.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @param body worker_id que solicita la renovación.
+# @param session Sesión para comprobar y renovar la reserva del worker.
+# @param settings Minutos que se añaden al vencimiento.
 # @return Objeto lease_expires_at en el formato histórico del worker.
 # @exception HTTPException 409 si no existe una reserva compatible con ese worker.
 @router.post("/{job_id}/heartbeat")
@@ -117,11 +107,10 @@ def heartbeat(
 
 
 ## @brief Devuelve un trabajo reservado a pending sin consumir un intento.
-# @details El servicio contrasta el dueño, elimina lease/claimed_by y compensa la reclamación; no borra el
-# payload ni el trabajo.
+# @details Libera el trabajo del worker indicado y devuelve el intento consumido al reclamar.
 # @param job_id Identificador entero del trabajo almacenado en la cola.
-# @param body Cuerpo validado por el DTO de la ruta; sus campos determinan la operación solicitada.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @param body worker_id que devuelve su reserva.
+# @param session Sesión para devolver a pending el trabajo reservado.
 # @return Objeto status y attempts después de liberar.
 # @exception HTTPException 409 si el trabajo no está reservado por ese worker.
 @router.post("/{job_id}/release")
@@ -137,13 +126,12 @@ def release(
 
 
 ## @brief Valida y aplica el resultado de un worker dentro de una única escritura.
-# @details Bloquea SQLite antes de leer el job. Done repetido es no-op; un origen invalidado se rechaza.
-# Conflictos de versión revierten efectos e invalidan el job; contenido inválido deja failed para admitir una
-# corrección posterior.
+# @details Comprueba el trabajo y aplica su resultado. Los conflictos invalidan el job; un contenido inválido
+# queda como failed y admite corrección.
 # @param job_id Identificador entero del trabajo almacenado en la cola.
-# @param body Cuerpo validado por el DTO de la ruta; sus campos determinan la operación solicitada.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @param body worker_id y resultado JSON que se quiere aplicar.
+# @param session Sesión que confirma o revierte el resultado y los cambios del job.
+# @param settings Límites de contenido, bandas de dedup y rutas de proyección.
 # @param embedder Adaptador remoto de embeddings; devuelve None cuando la vectorización debe aplazarse.
 # @return Objeto status=done con outcome del pipeline, o status=already_done.
 # @exception HTTPException 404 si el trabajo no existe.
@@ -159,7 +147,7 @@ def result(
     settings: Settings = Depends(get_settings),
     embedder: EmbeddingClient = Depends(get_embedder),
 ):
-    # Un único bloqueo/commit incluye efectos y estado done; el lease caducado por sí solo no rechaza una entrega.
+    # Reservamos la escritura para aplicar el resultado y marcar done en la misma transacción.
     session.execute(text("BEGIN IMMEDIATE"))
     job = session.get(Job, job_id)
     if job is None:
@@ -171,7 +159,7 @@ def result(
     try:
         outcome = process_result(session, job, body.result, settings, embedder)
     except ResultConflictError as exc:
-        # Un snapshot obsoleto invalida el job; primero se revierten sus efectos y después se conserva el diagnóstico.
+        # Revertimos los efectos y guardamos el motivo de invalidación del trabajo.
         session.rollback()
         job = session.get(Job, job_id)
         job.status, job.invalidated_at = "failed", utcnow()
@@ -179,7 +167,7 @@ def result(
         session.commit()
         raise HTTPException(409, str(exc)) from exc
     except ResultValidationError as exc:
-        # El contenido inválido deja failed sin invalidated_at: un resultado corregido puede reintentarse en ese job.
+        # Registramos el error como failed para admitir después un resultado corregido.
         session.rollback()
         job = session.get(Job, job_id)
         job.status = "failed"

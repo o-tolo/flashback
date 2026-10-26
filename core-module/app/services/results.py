@@ -1,13 +1,9 @@
 ## @file results.py
 # @brief Valida y aplica resultados del worker dentro de la transacción del llamador.
 # @details Despacha generación de preguntas, juicios QA/dedup y artefactos Markdown.
-# La generación valida todo el lote antes de insertar, deduplica y conserva las
-# decisiones de suspensión; las proyecciones se programan para después del commit.
-# Distingue errores de validación de conflictos de versión de artefactos mediante
-# excepciones propias, manteniendo las causas al traducir los errores específicos.
-# @note Las funciones no hacen commit ni rollback. La ruta receptora protege la
-# operación con BEGIN IMMEDIATE, confirma sus efectos junto con la aceptación del
-# job o revierte los cambios antes de registrar el fallo y responder al worker.
+# Programa las proyecciones para después del commit.
+# @note El llamador protege la operación y confirma los efectos junto con el job,
+# o revierte los cambios si falla.
 """Pipeline de recepción de resultados del worker (decisiones 7, 11, 12).
 
 generate_chunk → validación → dedup por bandas → alta + proyección a disco
@@ -32,45 +28,29 @@ from .questions import create_reviewable_question, question_document
 
 
 ## @brief Indica que el resultado no cumple el contrato necesario para aplicarlo.
-# @details Especializa ValueError para validar preguntas, fuentes vigentes,
-# veredictos y tipos de trabajo. También recibe la traducción de MCQValidationError
-# y de errores ValueError del almacenamiento de artefactos que no sean conflictos.
-# @note Instancia de ResultValidationError con el motivo recibido en sus argumentos.
-# @exception ResultValidationError La emiten los procesadores ante las condiciones
-# de validación que documenta cada uno; construir la clase no valida resultados.
-# @note La clase no revierte cambios. La ruta receptora revierte los efectos y
-# registra el job como fallido con respuesta 422 para esta categoría de error.
+# @details Agrupa errores de preguntas, fuentes, veredictos, tipos de trabajo
+# y contenido de artefactos como subclase de ValueError.
 class ResultValidationError(ValueError):
     pass
 
 
 ## @brief Distingue un conflicto de versiones al recibir un artefacto Markdown.
-# @details Es subclase de ResultValidationError, pero process_result la emite
-# específicamente al traducir ArtifactConflictError, preservando su texto y causa.
-# Separa los snapshots obsoletos del contenido inválido sin cambiar su detección.
-# @note Instancia de ResultConflictError con el motivo recibido en sus argumentos.
-# @exception ResultConflictError La emite process_result si el origen o destino
-# del artefacto entra en uno de los conflictos detectados por store_artifact.
-# @note Debe capturarse antes que ResultValidationError. La ruta receptora revierte
-# los efectos, marca el job fallido e invalidado y responde 409; la clase no lo hace.
+# @details process_result la emite al traducir ArtifactConflictError con su texto y causa.
+# @note Debe capturarse antes que su clase base ResultValidationError.
 class ResultConflictError(ResultValidationError):
     pass
 
 
-## @brief Normaliza una pregunta MCQ y traduce sus errores al contrato de resultados.
-# @details Delega en validate_mcq: exige objeto con statement/answer no vacíos,
-# distractores textuales no vacíos y suficientes, distintos entre sí y de answer
-# tras normalizarlos, explanation textual si aparece y configuración con
-# 1 <= distractors_shown <= distractors_stored. Valida todos los distractores antes
-# de truncarlos; elimina espacios de los extremos y omite campos ajenos al contrato.
-# @param item Pregunta recibida del worker; el validador comprueba su estructura real.
-# @param settings Configuración que fija distractores mostrados y almacenados.
-# @return Nuevo diccionario con statement, answer, distractors limitado a
-# distractors_stored y explanation, que vale cadena vacía si no se proporcionó.
-# @exception ResultValidationError Si validate_mcq lanza MCQValidationError por
-# estructura, textos, distractores o configuración inválidos; conserva mensaje y causa.
-# @note No modifica item ni persiste datos; solo MCQValidationError se traduce,
-# por lo que las excepciones ajenas a esa categoría mantienen su tipo original.
+## @brief Valida una pregunta MCQ y traduce MCQValidationError a ResultValidationError.
+# @details validate_mcq comprueba statement/answer no vacíos y distractores suficientes,
+# no vacíos y distintos entre sí y de answer tras normalizarlos. Comprueba todos
+# antes de truncar la lista y exige explanation textual cuando aparece.
+# @param item Pregunta recibida del worker cuya estructura se valida.
+# @param settings Límites con 1 <= distractors_shown <= distractors_stored.
+# @return Nuevo diccionario con statement, answer, distractors hasta distractors_stored
+# y explanation (vacía si falta), sin espacios en los extremos ni campos ajenos.
+# @exception ResultValidationError Si validate_mcq lanza MCQValidationError;
+# conserva el mensaje y encadena la excepción como causa.
 def _validate_mcq(item: dict, settings: Settings) -> dict:
     try:
         return validate_mcq(item, settings)
@@ -78,57 +58,31 @@ def _validate_mcq(item: dict, settings: Settings) -> dict:
         raise ResultValidationError(str(exc)) from exc
 
 
-## @brief Aplica un lote MCQ validado, deduplica y programa sus controles y proyección.
-# @details Carga el chunk del job y rechaza su ausencia, retirada o documento
-# borrado. Rechaza invalidated_at y compara los campos content, heading_path y
-# language que estén presentes en job.payload con los valores vigentes; los campos
-# de snapshot ausentes no se comparan. Exige result.questions como lista no vacía
-# y construye todos los payloads normalizados antes de reintentar embeddings o
-# insertar preguntas: un fallo de validación del lote no deja altas parciales aquí.
-# retry_questions reintenta primero hasta embedding_retry_batch preguntas activas
-# pendientes, que pueden pertenecer a otros cursos, usando la misma transacción.
-# Después check_duplicate compara cada enunciado con MCQ activas válidas del curso:
-# similitud mayor que dedup_drop_threshold produce drop; desde dedup_judge_threshold
-# produce judge; el resto se acepta. Si el servicio no aporta embeddings, acepta
-# y deja embedded_at pendiente para una deduplicación posterior.
-# drop inserta una Question suspendida y una decisión dedup "dropped" auditable,
-# sin crear su estado inicial de repaso ni insertar vector. accept y judge usan
-# create_reviewable_question para crear pregunta activa y QuestionState juntos;
-# con embedding disponible insertan el vector y fijan embedded_at. judge añade
-# además un job judge_dedup con las dos preguntas, sus enunciados y la similitud.
-# created, dropped y judged acumulan identificadores: judged es un subconjunto de
-# created. Cada alta activa se muestrea por separado con judge_qa_sampling, incluso
-# si ya necesita arbitraje dedup; el job QA lleva statement, answer y el chunk limpio
-# como source. Finalmente marca/programa la proyección del documento tras el commit.
-# @param session Sesión con la transacción que reúne preguntas, estados, vectores,
-# decisiones, jobs de juicio y las intenciones de proyección.
-# @param job Trabajo generate_chunk persistido con curso, chunk y payload de origen.
-# @param result Diccionario cuyo questions contiene el lote completo de preguntas MCQ.
-# @param settings Configuración de validación, deduplicación, reintentos, muestreo,
-# prioridad de los jueces y rutas de proyección.
-# @param embedder Cliente de embeddings usado tanto en reintentos como en el lote nuevo.
-# @return Diccionario {"created": list[str], "dropped": list[str],
-# "judged_dedup": list[str]} con UUID de altas activas, descartes suspendidos y
-# altas remitidas al juez dedup; no incluye los jobs QA ni los efectos de reintentos.
-# @exception ResultValidationError Si el origen falta/está retirado/borrado, el job
-# está invalidado, difiere un campo presente del snapshot, questions no es una lista
-# no vacía o cualquier pregunta incumple _validate_mcq. Aquí no se convierten las
-# fuentes obsoletas en ResultConflictError.
-# @exception SQLAlchemyError Se propaga por consultas, flush, restricciones o SQL
-# del índice vectorial, tanto en reintentos como al procesar el lote nuevo.
-# @exception UnsafePathError Se propaga si programar una proyección, incluida la de
-# un reintento, encuentra un slug o una ruta de documento incompatibles con el almacén.
-# @note No hace commit/rollback ni escribe la proyección al disco. Tras validar el
-# lote, los fallos posteriores sí pueden dejar cambios pendientes: el llamador debe
-# revertir toda la operación. Los reintentos pueden suspender preguntas existentes
-# conservando su progreso; un descarte nuevo conserva pregunta y decisión para su
-# reversión, y no se borra historial de otras preguntas durante la deduplicación.
+## @brief Inserta preguntas MCQ, deduplica y programa juicios y proyección.
+# @details Reintenta hasta embedding_retry_batch preguntas activas pendientes,
+# incluso de otros cursos, antes del lote nuevo. Compara con MCQ activas válidas
+# del curso: similitud > dedup_drop_threshold descarta; en caso contrario,
+# similitud >= dedup_judge_threshold pide arbitraje; el resto se acepta.
+# @param session Sesión que reúne preguntas, estados, vectores, decisiones y jobs.
+# @param job Trabajo generate_chunk con curso, chunk y snapshot de origen en payload.
+# @param result Diccionario con questions como lista no vacía de preguntas MCQ.
+# @param settings Límites MCQ, umbrales dedup, reintentos, muestreo QA, prioridad y rutas.
+# @param embedder Cliente de embeddings para los reintentos y las preguntas nuevas.
+# @return Diccionario de listas de UUID: created para altas activas, dropped para
+# descartes suspendidos y judged_dedup para altas enviadas al juez, incluidas en created.
+# @exception ResultValidationError Si falta el chunk, está retirado o su documento
+# está borrado, el job está invalidado, difiere el snapshot presente o el lote es inválido.
+# @exception SQLAlchemyError Si fallan consultas, flush o escrituras, incluido el índice vectorial.
+# @exception UnsafePathError Si una proyección del lote o de los reintentos tiene una ruta insegura.
+# @note El llamador revierte la operación si falla tras validar el lote; los reintentos
+# pueden suspender preguntas existentes conservando su progreso.
 def process_generate_chunk(
     session: Session, job: Job, result: dict, settings: Settings, embedder: EmbeddingClient
 ) -> dict:
     chunk = session.get(DocumentChunk, job.chunk_id) if job.chunk_id else None
     if chunk is None or chunk.retired_at is not None or chunk.document.deleted_at is not None:
         raise ResultValidationError("chunk origen ya no existe")
+    # Comprobamos solo los campos content, heading_path y language presentes en el snapshot.
     if job.invalidated_at is not None or any(
         key in job.payload and job.payload[key] != value
         for key, value in {"content": chunk.content, "heading_path": chunk.heading_path,
@@ -139,6 +93,7 @@ def process_generate_chunk(
     if not isinstance(raw_questions, list) or not raw_questions:
         raise ResultValidationError("result.questions debe ser lista no vacía")
 
+    # Validamos todo el lote antes de reintentar embeddings o insertar preguntas.
     payloads = [_validate_mcq(item, settings) for item in raw_questions]
     from .pending_embeddings import retry_questions
     retry_questions(session, settings, embedder, settings.embedding_retry_batch)
@@ -148,6 +103,7 @@ def process_generate_chunk(
             session, payload["statement"], job.course_id, settings, embedder
         )
         if verdict.action == "drop":
+            # Conservamos el descarte y su decisión, sin estado de repaso ni vector.
             question = Question(
                 course_id=job.course_id, chunk_id=chunk.id, payload=payload,
                 source_document_id=chunk.document_id, status="suspended",
@@ -165,16 +121,19 @@ def process_generate_chunk(
             dropped.append(question.id)
             continue
 
+        # Creamos la pregunta activa con su QuestionState inicial.
         question = create_reviewable_question(
             session, course_id=job.course_id, chunk_id=chunk.id,
             source_document_id=chunk.document_id, payload=payload, status="active"
         )
+        # Si falta el embedding, dejamos embedded_at pendiente para deduplicar después.
         if verdict.embedding is not None:
             insert_question_vector(session, question.id, verdict.embedding)
             question.embedded_at = utcnow()
         created.append(question.id)
 
         if verdict.action == "judge":
+            # Encolamos el arbitraje con ambos enunciados y la similitud calculada.
             related = session.get(Question, verdict.related_question_id)
             session.add(Job(
                 type="judge_dedup", course_id=job.course_id, chunk_id=chunk.id,
@@ -189,6 +148,7 @@ def process_generate_chunk(
             ))
             judged.append(question.id)
 
+    # Muestreamos cada alta con judge_qa_sampling, incluso si ya requiere arbitraje dedup.
     for question_id in created:
         if random.random() < settings.judge_qa_sampling:
             question = session.get(Question, question_id)
@@ -203,35 +163,26 @@ def process_generate_chunk(
                 priority=settings.priority_judge,
             ))
 
+    # Programamos la proyección del documento para después del commit.
     project_document_questions(session, chunk.document, settings)
     return {"created": created, "dropped": dropped, "judged_dedup": judged}
 
 
 ## @brief Registra un veredicto QA y programa la proyección si cambia el estado.
-# @details Exige verdict="valid" o "invalid" y carga la pregunta indicada por
-# job.payload["question_id"]. Guarda previous_status y registra una decisión qa
-# con job_id y reasoning convertido a texto, usando cadena vacía para un valor
-# ausente o falso. record_judge_decision conserva la situación previa y las huellas
-# del contenido; invalid suspende la pregunta y deja source_suspended=False.
-# valid solo registra la decisión y no reactiva automáticamente una suspensión.
-# Si cambia status, question_document resuelve su documento y se programa su
-# proyección cuando existe; una pregunta sin documento también admite el juicio.
-# @param session Sesión de la transacción que conservará decisión y cambio de estado.
-# @param job Trabajo judge_qa cuyo payload contiene question_id y cuyo id vincula la decisión.
-# @param result Diccionario con verdict admitido y reasoning opcional.
-# @param settings Configuración de rutas usada si debe programarse la proyección.
-# @return Diccionario {"question_id": str, "verdict": str} con el UUID juzgado y
-# el veredicto recibido, incluso cuando la pregunta ya tenía el estado resultante.
-# @exception ResultValidationError Si verdict no es valid/invalid o la pregunta ya no existe.
-# @exception KeyError Si el payload del job carece de question_id; esa infracción
-# del contrato del trabajo no se traduce a ResultValidationError.
-# @exception SQLAlchemyError Se propaga si fallan consultas, autoflush o persistencia
-# solicitada por las operaciones delegadas en la misma sesión.
-# @exception UnsafePathError Se propaga al resolver una ruta de proyección insegura
-# después de preparar la decisión y el cambio de estado.
-# @note No borra la pregunta, su QuestionState ni los registros de repaso. Una
-# suspensión repetida conserva la cadena necesaria para revertirla; no confirma ni
-# revierte cambios. El llamador debe hacer commit junto con el job o rollback si falla.
+# @details invalid suspende la pregunta con source_suspended=False; valid registra
+# la decisión sin reactivar una suspensión. Conserva QuestionState e historial.
+# @param session Sesión que conserva la decisión y el cambio de estado.
+# @param job Trabajo judge_qa con question_id en payload; su id vincula la decisión.
+# @param result Diccionario con verdict="valid"/"invalid" y reasoning opcional;
+# reasoning se convierte a texto, o a cadena vacía si falta o es falso.
+# @param settings Configuración de rutas para la proyección.
+# @return Diccionario {"question_id": str, "verdict": str} con el UUID y el veredicto recibido.
+# @exception ResultValidationError Si el veredicto no es válido o falta la pregunta.
+# @exception KeyError Si falta question_id en job.payload.
+# @exception SQLAlchemyError Si fallan consultas, autoflush o persistencia delegada.
+# @exception UnsafePathError Si el documento tiene una ruta de proyección insegura.
+# @note La decisión conserva estado previo y huellas para revertir la suspensión,
+# también tras juicios negativos repetidos. El llamador confirma o revierte los cambios.
 def process_judge_qa(session: Session, job: Job, result: dict, settings: Settings) -> dict:
     verdict = result.get("verdict")
     if verdict not in ("valid", "invalid"):
@@ -244,6 +195,7 @@ def process_judge_qa(session: Session, job: Job, result: dict, settings: Setting
         session, question, kind="qa", verdict=verdict,
         reasoning=str(result.get("reasoning") or ""), job_id=job.id,
     )
+    # Si cambia el estado, buscamos el documento para programar su proyección.
     if question.status != previous_status:
         document = question_document(session, question)
         if document is not None:
@@ -251,33 +203,23 @@ def process_judge_qa(session: Session, job: Job, result: dict, settings: Setting
     return {"question_id": question.id, "verdict": verdict}
 
 
-## @brief Registra el arbitraje dedup sin eliminar preguntas ni historial de repaso.
-# @details Admite verdict="duplicate" o "distinct", carga question_id y comprueba
-# que related_question_id exista cuando no sea None. Su ausencia se admite para
-# jobs heredados. previous_status permite detectar cambios; la decisión dedup
-# conserva relación, job_id, reasoning textual, estado previo y huellas de los
-# contenidos comparados para hacerla auditable y reversible.
-# duplicate suspende la pregunta juzgada y pone source_suspended=False, sin
-# modificar el estado de la relacionada. distinct registra el dictamen y no
-# reactiva por sí solo preguntas suspendidas. Solo si cambia status se busca el
-# documento y se programa su proyección, omitiéndola si no se resuelve documento.
-# @param session Sesión con la transacción de la decisión y de la suspensión eventual.
+## @brief Registra el arbitraje dedup y programa la proyección si cambia el estado.
+# @details duplicate suspende la pregunta juzgada con source_suspended=False;
+# distinct registra la decisión sin reactivarla. Conserva la pregunta relacionada,
+# QuestionState y el historial de repaso.
+# @param session Sesión que conserva la decisión y la posible suspensión.
 # @param job Trabajo judge_dedup con question_id y related_question_id opcional en payload.
-# @param result Diccionario con verdict admitido y reasoning opcional convertido a texto.
-# @param settings Configuración de rutas utilizada al programar la proyección.
-# @return Diccionario {"question_id": str, "verdict": str} con el UUID de la
-# pregunta juzgada y duplicate/distinct, aunque su estado no haya cambiado.
-# @exception ResultValidationError Si el veredicto no es duplicate/distinct, falta
-# la pregunta juzgada o ya no existe la relacionada cuyo identificador se proporcionó.
-# @exception KeyError Si job.payload no contiene question_id; el error del contrato
-# del job se propaga sin traducción.
-# @exception SQLAlchemyError Se propaga al fallar consultas, autoflush o las
-# operaciones de persistencia delegadas dentro de la transacción vigente.
-# @exception UnsafePathError Se propaga si el documento que debe reproyectarse
-# produce una ruta insegura, después de preparar los cambios en la sesión.
-# @note Conserva QuestionState y logs de repaso; las decisiones negativas sucesivas
-# mantienen la situación anterior necesaria para una reversión. No hace commit ni
-# rollback: el llamador confirma junto con el job o revierte también estos efectos.
+# @param result Diccionario con verdict="duplicate"/"distinct" y reasoning opcional;
+# reasoning se convierte a texto, o a cadena vacía si falta o es falso.
+# @param settings Configuración de rutas para la proyección.
+# @return Diccionario {"question_id": str, "verdict": str} con el UUID y el veredicto recibido.
+# @exception ResultValidationError Si el veredicto no es válido, falta la pregunta
+# juzgada o no existe la relacionada cuyo identificador se proporcionó.
+# @exception KeyError Si falta question_id en job.payload.
+# @exception SQLAlchemyError Si fallan consultas, autoflush o persistencia delegada.
+# @exception UnsafePathError Si el documento tiene una ruta de proyección insegura.
+# @note La decisión conserva relación, estado previo y huellas para revertirla,
+# también tras juicios negativos repetidos. El llamador confirma o revierte los cambios.
 def process_judge_dedup(session: Session, job: Job, result: dict, settings: Settings) -> dict:
     verdict = result.get("verdict")
     if verdict not in ("duplicate", "distinct"):
@@ -285,6 +227,7 @@ def process_judge_dedup(session: Session, job: Job, result: dict, settings: Sett
     question = session.get(Question, job.payload["question_id"])
     if question is None:
         raise ResultValidationError("pregunta juzgada ya no existe")
+    # Admitimos jobs heredados sin related_question_id; si se proporciona, debe existir.
     related_id = job.payload.get("related_question_id")
     if related_id is not None and session.get(Question, related_id) is None:
         raise ResultValidationError("pregunta relacionada ya no existe")
@@ -294,6 +237,7 @@ def process_judge_dedup(session: Session, job: Job, result: dict, settings: Sett
         related_question_id=job.payload.get("related_question_id"),
         verdict=verdict, reasoning=str(result.get("reasoning") or ""), job_id=job.id,
     )
+    # Si cambia el estado, buscamos el documento para programar su proyección.
     if question.status != previous_status:
         document = question_document(session, question)
         if document is not None:
@@ -301,42 +245,25 @@ def process_judge_dedup(session: Session, job: Job, result: dict, settings: Sett
     return {"question_id": question.id, "verdict": verdict}
 
 
-## @brief Despacha el resultado según el tipo de trabajo y traduce errores de artefactos.
-# @details generate_chunk delega la validación completa, deduplicación y altas;
-# judge_qa y judge_dedup registran decisiones reversibles. summarize_document y
-# update_scratchpad importan store_artifact y guardan Markdown con proyección
-# diferida. En esa rama captura primero ArtifactConflictError y lo encadena como
-# ResultConflictError; después convierte otros ValueError en ResultValidationError.
-# Las ramas de preguntas y jueces propagan sus errores directamente y cualquier
-# tipo de trabajo restante se rechaza como resultado inválido.
-# @param session Sesión de la transacción del llamador; recibe todos los cambios
-# SQL y las intenciones de proyección de la rama elegida.
-# @param job Trabajo persistido con type y payload adecuados; su aceptación y la
-# comprobación exterior de su estado corresponden al llamador.
-# @param result Diccionario del worker con questions, verdict o markdown/text,
-# según el contrato de la rama seleccionada.
-# @param settings Configuración compartida de validación, generación y proyección.
-# @param embedder Cliente de embeddings, utilizado únicamente por generate_chunk.
-# @return El diccionario concreto de la rama: listas de UUID created/dropped/
-# judged_dedup para generación; question_id/verdict para juicios; o artifact_id
-# entero y relative_path para artefactos.
-# @exception ResultConflictError Solo en artefactos: hash de documento obsoleto,
-# last_job_id posterior, destino sin last_job_id ni base_revision, revisión distinta
-# o source_versions de scratchpad desactualizado; conserva ArtifactConflictError como causa.
-# @exception ResultValidationError Por tipo desconocido, errores de lote/fuente o
-# juicio descritos en sus procesadores, o ValueError de store_artifact por contenido,
-# curso, documento o payload inválidos. Los conflictos son su subclase anterior.
-# @exception SQLAlchemyError Se propaga desde las consultas o escrituras de cualquier
-# rama; no se transforma en error de contenido ni realiza rollback en este nivel.
-# @exception KeyError Se propaga desde los juicios si falta question_id en el payload.
-# @exception UnsafePathError Se propaga desde la programación de proyecciones de
-# preguntas o de sus reintentos; los errores posteriores de publicación se gestionan
-# en los callbacks de proyección, cuando el commit ya se ha completado.
-# @note No inicia bloqueos, hace commit/rollback ni marca el job como done. La ruta
-# receptora mantiene BEGIN IMMEDIATE durante comprobaciones y efectos, acepta el
-# job y confirma todo junto; ante error revierte antes de guardar el diagnóstico.
-# Que la base de datos confirme no garantiza que el archivo ya se haya publicado:
-# las marcas dirty permiten reparar fallos de disco sin volver a ejecutar el worker.
+## @brief Aplica el resultado mediante el procesador del tipo de trabajo.
+# @details Delega generate_chunk, judge_qa y judge_dedup en sus procesadores;
+# summarize_document y update_scratchpad guardan Markdown con store_artifact.
+# @param session Sesión del llamador que recibe los cambios y las intenciones de proyección.
+# @param job Trabajo persistido con type y payload adecuados para su procesador.
+# @param result Diccionario del worker con questions, verdict o markdown/text según el tipo.
+# @param settings Configuración de validación, generación y proyección.
+# @param embedder Cliente de embeddings utilizado por generate_chunk.
+# @return Diccionario del procesador: listas de UUID created/dropped/judged_dedup,
+# question_id/verdict para juicios, o artifact_id entero y relative_path para artefactos.
+# @exception ResultConflictError Si store_artifact detecta un conflicto de versiones;
+# conserva ArtifactConflictError como causa.
+# @exception ResultValidationError Por tipo desconocido, validación del procesador
+# o ValueError de store_artifact; los conflictos usan la subclase ResultConflictError.
+# @exception SQLAlchemyError Si fallan consultas o escrituras de cualquier rama.
+# @exception KeyError Si un juicio carece de question_id en job.payload.
+# @exception UnsafePathError Si una proyección de preguntas tiene una ruta insegura.
+# @note El llamador bloquea, comprueba el estado del job y confirma o revierte la
+# operación. Las marcas dirty permiten reparar la publicación después del commit.
 def process_result(
     session: Session, job: Job, result: dict, settings: Settings, embedder: EmbeddingClient
 ) -> dict:
@@ -351,6 +278,7 @@ def process_result(
         try:
             return store_artifact(session, job, result, settings)
         except ArtifactConflictError as exc:
+            # Traducimos el conflicto antes que los demás ValueError y conservamos la causa.
             raise ResultConflictError(str(exc)) from exc
         except ValueError as exc:
             raise ResultValidationError(str(exc)) from exc

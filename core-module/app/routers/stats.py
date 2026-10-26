@@ -21,10 +21,8 @@ router = APIRouter(tags=["stats"], dependencies=[Depends(require_role("review"))
 
 
 ## @brief Mide cobertura del material vigente, no del historial retirado.
-# @details Un chunk está cubierto si tiene al menos una MCQ activa válida con estado válido; el porcentaje
-# global se calcula con totales de chunks.
+# @details Cuenta fragmentos vigentes cubiertos por al menos una pregunta repasable.
 class CoverageCounts(BaseModel):
-    # ratio es covered_chunks/total_chunks, o cero en catálogo vacío; no una media de porcentajes por asignatura.
     ## @brief Cantidad de fragmentos vigentes de documentos presentes.
     total_chunks: int
     ## @brief Fragmentos del total con al menos una pregunta repasable válida.
@@ -36,11 +34,8 @@ class CoverageCounts(BaseModel):
 
 
 ## @brief Bloque de métricas del catálogo y del repaso confirmado.
-# @details Los status editoriales cuentan filas, mientras reviewable/new/due exigen validez de payload y
-# estado. El backlog no desaparece al deshabilitar un grupo ni al aplicar cuotas diarias.
+# @details Separa el status editorial de la validez para repasar y distingue reseñas de preguntas únicas.
 class Counts(BaseModel):
-    # active/suspended/stale cuentan filas por status; reviewable/new/due exigen MCQ y estado de repaso válidos.
-    # reviews_today cuenta logs, questions_reviewed_today preguntas distintas y states desglosa las repasables.
     ## @brief Filas de preguntas con status active, aunque su payload antiguo sea inválido.
     active: int
     ## @brief Filas de preguntas suspendidas y excluidas de selección.
@@ -64,8 +59,7 @@ class Counts(BaseModel):
 
 
 ## @brief Añade identidad de asignatura al bloque de métricas.
-# @details Su group_id refleja pertenencia actual; las reseñas se atribuyen a esa pertenencia porque los logs
-# no almacenan grupos históricos.
+# @details Asocia los contadores con el curso y su grupo actual.
 class CourseCounts(Counts):
     ## @brief ID persistido de la asignatura del desglose.
     id: int
@@ -76,8 +70,7 @@ class CourseCounts(Counts):
 
 
 ## @brief Añade identidad y habilitación al agregado de cursos de un grupo.
-# @details Deshabilitar selección automática no oculta el grupo ni elimina su backlog, cobertura o actividad
-# confirmada.
+# @details Agrupa los contadores de sus cursos aunque enabled sea False.
 class GroupCounts(Counts):
     ## @brief ID estable del grupo agregado.
     id: int
@@ -88,11 +81,8 @@ class GroupCounts(Counts):
 
 
 ## @brief Agrupa métricas globales, de cursos y de grupos con consumo diario.
-# @details Todos los datos comparten calculated_at/local_date/timezone. El alias global publica un nombre JSON
-# válido aunque sea palabra reservada en Python.
+# @details Comparte calculated_at, local_date y timezone entre los totales y los desgloses.
 class OverviewResponse(BaseModel):
-    # global es el nombre JSON público; global_counts evita usar una palabra reservada como atributo Python.
-    # calculated_at/local_date/timezone fijan la referencia temporal común de cursos, grupos y consumo diario.
     ## @brief Instante UTC de referencia para todos los contadores de la respuesta.
     calculated_at: datetime
     ## @brief Día del usuario que delimita los contadores diarios.
@@ -110,13 +100,12 @@ class OverviewResponse(BaseModel):
 
 
 ## @brief Devuelve las métricas canónicas desde un único snapshot de lectura.
-# @details BEGIN explícito mantiene consistencia entre catálogo, cobertura y logs aunque otros dispositivos
-# envíen respuestas concurrentemente. El servicio conserva el desglose por grupo actual.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @details Consulta catálogo, cobertura y reseñas dentro del mismo snapshot de lectura.
+# @param session Sesión que mantiene el snapshot de las estadísticas.
+# @param settings Zona horaria, cupos diarios y reglas de validez MCQ.
 # @return OverviewResponse con métricas, consumo y referencia temporal común.
 @router.get("/stats/overview", response_model=OverviewResponse)
 def get_overview(session: Session = Depends(get_session), settings: Settings = Depends(get_settings)):
-    # El snapshot mantiene todos los contadores en el mismo estado confirmado aunque lleguen reseñas concurrentes.
+    # Fijamos un snapshot para calcular todos los contadores con los mismos datos confirmados.
     session.execute(text("BEGIN"))
     return overview(session, settings)

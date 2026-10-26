@@ -19,13 +19,11 @@ SUSPENDING_VERDICTS = ("invalid", "duplicate", "dropped")
 
 
 ## @brief Recupera las decisiones negativas de una pregunta que todavía tienen efecto.
-# @details Filtra veredictos suspensivos no revertidos y ordena por created_at/ID para reconstruir la
-# situación previa a una cadena de juicios.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Busca juicios negativos sin revertir y los ordena por fecha e ID.
+# @param session Sesión para consultar los juicios negativos sin revertir.
 # @param question_id UUID textual estable de la pregunta afectada.
 # @return Lista de JudgeDecision ordenada desde la más antigua.
 def _open_suspensions(session: Session, question_id: str) -> list[JudgeDecision]:
-    # Solo cuentan juicios negativos sin revertir; el orden recupera la suspensión original de una cadena.
     return list(session.scalars(select(JudgeDecision).where(
         JudgeDecision.question_id == question_id, JudgeDecision.reverted.is_(False),
         JudgeDecision.verdict.in_(SUSPENDING_VERDICTS),
@@ -33,10 +31,10 @@ def _open_suspensions(session: Session, question_id: str) -> list[JudgeDecision]
 
 
 ## @brief Registra un juicio y, si es negativo, suspende su pregunta.
-# @details Conserva estado previo y huellas de payloads. Para dropped usa el alta activa que se habría creado;
-# en suspensiones encadenadas propaga el estado anterior al primer juicio, sin borrar memoria ni logs.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param question Pregunta persistida sobre la que se consulta procedencia o se aplica una decisión.
+# @details Guarda el estado previo y las huellas de las preguntas. Los veredictos invalid, duplicate y dropped
+# suspenden sin borrar memoria ni logs.
+# @param session Sesión donde se añade la decisión y se cambia el status de la pregunta.
+# @param question Pregunta cuyo contenido, estado o procedencia se consulta.
 # @param kind qa para calidad o dedup para similitud entre preguntas.
 # @param verdict Veredicto permitido por el pipeline; invalid/duplicate/dropped suspenden.
 # @param reasoning Justificación textual que se conserva para inspeccionar la decisión posteriormente.
@@ -47,16 +45,15 @@ def _open_suspensions(session: Session, question_id: str) -> list[JudgeDecision]
 def record_judge_decision(session: Session, question: Question, *, kind: str,
                           verdict: str, reasoning: str = "", job_id: int | None = None,
                           related_question_id: str | None = None) -> JudgeDecision:
-    # status/source_suspended capturan qué restaurar; las huellas atan dedup a los dos payloads comparados.
-    # Una suspensión del juez conserva pregunta, estado y logs, a diferencia de eliminar material definitivamente.
+    # Guardamos el estado previo para poder restaurarlo si se revierte el juicio.
     status, source_suspended = question.status, question.source_suspended
     if verdict == "dropped":
-        # El descarte automático impide un alta que de otro modo sería activa.
+        # Tomamos active como estado anterior al descarte automático.
         status, source_suspended = "active", False
     elif status == "suspended" and not source_suspended:
         earlier = _open_suspensions(session, question.id)
         if earlier:
-            # Propaga la situación anterior a la cadena de juicios negativos.
+            # Recuperamos el estado anterior al primer juicio negativo de la cadena.
             status = earlier[0].previous_status or "active"
             source_suspended = bool(earlier[0].previous_source_suspended)
     decision = JudgeDecision(
@@ -75,13 +72,12 @@ def record_judge_decision(session: Session, question: Question, *, kind: str,
 
 
 ## @brief Anula de forma idempotente el efecto de una decisión sin borrar su auditoría.
-# @details Comprueba otras suspensiones, estado anterior, MCQ y vigencia de la fuente antes de reactivar. Una
-# reversión dedup ancla ambas huellas al contenido aprobado; repara estado ausente y programa proyección solo
-# cuando procede.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Marca la reversión y comprueba las demás suspensiones y la fuente antes de reactivar. Si cambia el
+# estado editorial, programa la proyección de preguntas.
+# @param session Sesión donde se registra la reversión y se actualiza la pregunta.
 # @param decision Registro auditable del juicio cuyo efecto puede revertirse sin eliminarlo.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
-# @param scheduler Planificador propio que aplica las reglas versionadas de FSRS.
+# @param settings Reglas MCQ y rutas para comprobar y proyectar el contenido.
+# @param scheduler Planificador FSRS que calcula las transiciones de memoria.
 # @return Diccionario con id, question_id, reverted, already_reverted, question_status, reactivated y
 # blocked_reason.
 # @exception ValueError si la pregunta desapareció o su tipo/payload no permiten reactivación.
@@ -93,8 +89,7 @@ def revert_judge_decision(session: Session, decision: JudgeDecision,
         raise ValueError("la pregunta de la decisión ya no existe")
     previous_status = question.status
     already_reverted = decision.reverted
-    # blocked_reason distingue otras decisiones, fuente ausente y suspensión previa sin borrar la auditoría.
-    # already_reverted convierte reenvíos de la reversión en una operación inocua.
+    # Comprobamos si la decisión ya está revertida antes de cambiar la pregunta.
     blocked_reason = None
     if not already_reverted:
         if decision.kind == "dedup" and decision.verdict in SUSPENDING_VERDICTS:
@@ -139,10 +134,10 @@ def revert_judge_decision(session: Session, decision: JudgeDecision,
 
 
 ## @brief Comprueba si una reversión explícita protege esta pareja de otra deduplicación.
-# @details Busca decisiones negativas dedup revertidas en ambas orientaciones. expected alinea las huellas
-# actuales con el orden guardado; editar cualquiera de los dos contenidos elimina la exención.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param question Pregunta persistida sobre la que se consulta procedencia o se aplica una decisión.
+# @details Busca una reversión para la pareja en cualquier orientación y compara ambas huellas con los
+# payloads actuales.
+# @param session Sesión para consultar las reversiones de esta pareja de preguntas.
+# @param question Pregunta cuyo contenido, estado o procedencia se consulta.
 # @param related Segunda pregunta cuya huella se compara con la de la decisión revertida.
 # @return True solo si existe una pareja/versiones aprobada que coincide exactamente.
 def dedup_pair_is_exempt(session, question, related):
@@ -153,8 +148,7 @@ def dedup_pair_is_exempt(session, question, related):
         or_(and_(JudgeDecision.question_id == question.id, JudgeDecision.related_question_id == related.id),
             and_(JudgeDecision.question_id == related.id, JudgeDecision.related_question_id == question.id))))
     current, other = payload_hash(question.payload), payload_hash(related.payload)
-    # La pareja se busca en ambas orientaciones; expected alinea las huellas con el orden guardado en la decisión.
-    # Editar cualquiera de los payloads invalida la exención y permite reevaluar la similitud.
+    # Alineamos las huellas con el orden de las preguntas guardado en cada decisión.
     for decision in rows:
         expected = (current, other) if decision.question_id == question.id else (other, current)
         if (decision.question_content_hash, decision.related_content_hash) == expected:

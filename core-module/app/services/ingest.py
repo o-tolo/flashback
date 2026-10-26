@@ -1,12 +1,10 @@
 ## @file ingest.py
-# @brief Indexa el Markdown fuente y reconcilia documentos, fragmentos y procedencia de preguntas.
-# @details El Markdown de entrada es la fuente de verdad del material; la base de datos
-# es su índice derivado. El flujo separa el troceado, la reconciliación por ocurrencias
-# de hash, la vectorización diferida y la generación que exige confirmación manual.
-# Los fragmentos retirados conservan identidad e historial, y solo se restauran las
-# preguntas suspendidas por pérdida de origen cuando dicho origen vuelve a existir.
-# @note La ingesta y el encolado confirman sus transacciones. El reescaneo puede dejar
-# commits parciales; las proyecciones se programan en SQLite y se publican tras el commit.
+# @brief Indexa Markdown y reconcilia documentos, fragmentos y preguntas de origen.
+# @details Usa el Markdown como fuente y la base de datos como índice derivado.
+# Conserva las ocurrencias de cada hash y el historial de los fragmentos retirados.
+# Vectoriza automáticamente; la generación de preguntas requiere confirmación manual.
+# @note La ingesta y el encolado hacen commit. El reescaneo puede confirmar cambios
+# parciales; las proyecciones se publican después del commit.
 """Ingestión de Markdown (decisiones 2, 8, 9, 10).
 
 - Markdown = fuente de verdad; la BD es índice derivado.
@@ -46,102 +44,80 @@ from .embeddings import EmbeddingClient
 from .projection import document_questions, project_document_questions
 from .paths import course_path, data_path, validate_relative, validate_slug
 
-## @brief Parser Markdown compartido para localizar encabezados y límites de bloques sin renderizar el texto
-# fuente.
-# @details Sus mapas expresan índices de líneas físicas usados por el troceado;
-# las zonas matemáticas se protegen mediante una detección adicional del módulo.
+## @brief Localiza encabezados y bloques con un parser Markdown compartido.
+# @details Sus mapas usan índices de líneas físicas; las matemáticas se detectan aparte.
 _md = MarkdownIt()
 
 
-## @brief Obtiene la representación normalizada usada para comparar contenido de fragmentos.
-# @details Descompone Unicode con NFKD, convierte a minúsculas, elimina caracteres
-# ajenos a letras, números, guion bajo y espacios mediante la expresión regular,
-# y compacta cualquier secuencia de espacios. Los signos y marcas combinantes
-# excluidos por la expresión desaparecen; no se pretende conservar el texto visible.
-# @param text Texto original del fragmento, que no se modifica en el llamador.
-# @return Cadena normalizada sin espacios en los extremos, posiblemente vacía.
-# @note Es una transformación pura; no escribe archivos ni modifica la sesión.
+## @brief Normaliza el texto para comparar el contenido de los fragmentos.
+# @details Aplica NFKD y minúsculas, conserva los caracteres admitidos por \w y \s
+# y compacta los espacios. La puntuación y las marcas combinantes excluidas se pierden.
+# @param text Texto original del fragmento.
+# @return Texto normalizado y recortado, posiblemente vacío.
 def normalize_text(text: str) -> str:
-    # La normalización descompone Unicode, pasa a minúsculas y elimina puntuación antes de compactar espacios.
     text = unicodedata.normalize("NFKD", text).lower()
     text = re.sub(r"[^\w\s]", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
-## @brief Calcula la identidad SHA-256 de un fragmento según la política de normalización.
-# @details Si settings.hash_normalized está activo, aplica normalize_text antes
-# de codificar en UTF-8; en caso contrario usa el contenido literal. La ruta y
-# el ordinal no participan en el hash, por lo que varias ocurrencias pueden
-# compartirlo y deben reconciliarse sin perder su multiplicidad.
-# @param text Contenido completo del fragmento que se desea identificar.
-# @param settings Configuración que selecciona el uso de texto normalizado o literal.
-# @return Resumen SHA-256 hexadecimal de 64 caracteres.
-# @exception UnicodeEncodeError Si el texto que llega a la codificación UTF-8 contiene sustitutos inválidos.
-# @note No equivale al hash global del documento, que siempre usa el Markdown literal.
+## @brief Calcula el SHA-256 del contenido de un fragmento.
+# @details Aplica normalize_text si settings.hash_normalized está activo y codifica
+# en UTF-8. La ruta y el ordinal quedan fuera del hash: varias ocurrencias pueden compartirlo.
+# @param text Contenido completo del fragmento.
+# @param settings Configuración que elige texto normalizado o literal.
+# @return Hash hexadecimal de 64 caracteres.
+# @exception UnicodeEncodeError Si el texto contiene sustitutos inválidos para UTF-8.
+# @note El hash del documento completo siempre usa el Markdown literal.
 def content_hash(text: str, settings: Settings) -> str:
-    # El hash del fragmento depende solo de su contenido, normalizado si lo indica la configuración.
     if settings.hash_normalized:
         text = normalize_text(text)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-## @brief Estima el tamaño del texto mediante una cuenta sencilla de caracteres.
-# @details Divide len(text) entre cuatro con división entera y aplica un mínimo
-# de uno. La estimación orienta el empaquetado; no consulta un tokenizador ni
-# garantiza el número de tokens que utilizará un modelo concreto.
-# @param text Texto cuyo tamaño se aproxima, incluida la cadena vacía.
-# @return Entero mayor o igual que uno, calculado como max(1, len(text) // 4).
-# @note No realiza llamadas externas ni altera el contenido recibido.
+## @brief Estima los tokens del texto a razón de cuatro caracteres por token.
+# @param text Texto que se mide, incluida la cadena vacía.
+# @return max(1, len(text) // 4), con división entera.
+# @note Orienta el empaquetado; el tokenizador del modelo puede dar otra cuenta.
 def estimate_tokens(text: str) -> int:
-    # Aproximación sin tokenizador: ~4 caracteres por token.
     return max(1, len(text) // 4)
 
 
-## @brief Transporta una sección de Markdown junto con su ruta de encabezados.
-# @details La dataclass relaciona el cuerpo que se indexará con su contexto
-# jerárquico. Una ruta vacía representa contenido anterior al primer encabezado;
-# distintos fragmentos pueden compartir ruta y contenido sin representar la misma
-# ocurrencia. El constructor generado recibe heading_path y content, sin validarlos.
-# @note Parámetro de construcción: heading_path Ruta de títulos separados por « > », o cadena vacía para el preámbulo.
-# @note Parámetro de construcción: content Texto fuente de la sección o del fragmento empaquetado.
-# @note Es un contenedor mutable en memoria; no representa una fila persistente.
+## @brief Agrupa el contenido de una sección con su ruta de encabezados.
+# @details El constructor generado asigna ambos campos sin validarlos.
+# Dos secciones con los mismos valores pueden representar ocurrencias distintas.
+# @param heading_path Ruta asignada al construir la sección.
+# @param content Contenido asignado al construir la sección.
 @dataclass
 class Section:
-    ## @brief Contexto jerárquico de títulos unido por « > »; vacío si el texto pertenece al preámbulo.
-    # @details Acompaña al fragmento para conservar su procedencia estructural y
-    # restringir fusiones; no participa en content_hash ni identifica una ocurrencia.
+    ## @brief Conserva los títulos unidos por « > »; la cadena vacía identifica el preámbulo.
+    # @note Restringe las fusiones de secciones y no participa en content_hash.
     heading_path: str
-    ## @brief Texto Markdown que se indexará, incluido el encabezado fuente cuando una sección vacía debe
-    # conservarse.
-    # @details Alimenta el cálculo del hash, la estimación de tamaño y la vectorización;
-    # representa texto fuente, con finales normalizados durante el troceado, no HTML renderizado.
+    ## @brief Conserva el Markdown fuente que se indexará, con finales normalizados al trocear.
+    # @note Si la sección carece de cuerpo, puede contener su encabezado fuente.
     content: str
 
 
 ## @brief Divide Markdown en secciones conservando la jerarquía de sus encabezados.
-# @details Analiza tokens, prepara líneas físicas y detecta rangos matemáticos.
-# Solo un heading_open de nivel cero, con mapa de líneas y fuera de esos rangos,
-# abre sección. heading_stack retiene ancestros de menor nivel; cursor delimita
-# el cuerpo pendiente y pending_heading permite conservar encabezados sin cuerpo
-# al abrir un hermano o ancestro y al finalizar. Los ancestros vacíos intermedios
-# aportan su título a la ruta. El preámbulo recibe una ruta vacía y se omiten cuerpos
-# de solo espacios; no se usa el texto renderizado para reconstruir el contenido.
-# @param markdown Documento fuente completo que interpretará el parser compartido.
-# @return Secciones en orden de aparición, con rutas unidas por « > » y cuerpos sin saltos LF en los extremos.
-# @note Normaliza CRLF y CR a LF mediante _source_lines; no escribe ni genera preguntas.
+# @details Abre sección con heading_open de nivel cero, con mapa y fuera de las
+# matemáticas. Conserva los encabezados sin cuerpo al abrir un hermano o ancestro
+# y al terminar; los ancestros vacíos intermedios aportan su título a la ruta.
+# @param markdown Documento Markdown completo.
+# @return Secciones en orden, con rutas unidas por « > » y cuerpos sin LF en los extremos.
+# El preámbulo tiene ruta vacía; los cuerpos de solo espacios se omiten.
+# @note _source_lines normaliza CRLF y CR a LF y conserva el resto del texto fuente.
 def split_sections(markdown: str) -> list[Section]:
     """Trocea por encabezados manteniendo la ruta (ej. 'Grafos > Recorridos > BFS')."""
     tokens = _md.parse(markdown)
     sections: list[Section] = []
-    # La pila conserva niveles y títulos para formar la ruta jerárquica de cada sección.
+    # Conservamos niveles y títulos en heading_stack para formar la ruta.
     heading_stack: list[tuple[int, str]] = []
     lines = _source_lines(markdown)
     math_ranges = _display_math_ranges(lines, tokens)
-    # cursor es un índice de línea; los mapas usan inicio incluido y fin excluido, no offsets de bytes.
+    # Medimos cursor y los mapas en líneas: inicio incluido y fin excluido.
     cursor = 0
     pending_heading = ""
     for i, token in enumerate(tokens):
-        # Solo los encabezados de nivel superior del parser y fuera de matemáticas abren sección.
+        # Comprobamos que el encabezado abra sección fuera de las matemáticas.
         if token.type != "heading_open" or token.level != 0 or token.map is None:
             continue
         start, end = token.map
@@ -153,10 +129,10 @@ def split_sections(markdown: str) -> list[Section]:
         if body.strip():
             sections.append(Section(path, body))
         elif heading_stack and level <= heading_stack[-1][0]:
-            # Un encabezado sin cuerpo no puede desaparecer al abrir un hermano.
+            # Conservamos el encabezado sin cuerpo al abrir un hermano o ancestro.
             sections.append(Section(path, pending_heading))
         title = tokens[i + 1].content.strip()
-        # Al abrir un encabezado se descartan los niveles de igual o mayor profundidad de la pila.
+        # Retiramos de la pila los títulos de nivel igual o mayor al nuevo.
         heading_stack = [(depth, value) for depth, value in heading_stack if depth < level]
         heading_stack.append((level, title))
         pending_heading = "".join(lines[start:end]).strip("\n")
@@ -170,34 +146,27 @@ def split_sections(markdown: str) -> list[Section]:
     return sections
 
 
-## @brief Separa las líneas físicas del Markdown conservando sus finales LF.
-# @details Sustituye CRLF y CR por LF y divide exclusivamente por ese carácter.
-# Añade de nuevo LF a todas las partes salvo la última, de modo que la unión
-# reproduce exactamente la versión con finales normalizados. No trata separadores
-# Unicode como saltos de línea, preservando los índices usados por el parser.
-# @param value Texto fuente cuyos finales de línea se quieren homogeneizar.
-# @return Lista no vacía de líneas; la última puede ser vacía y carece de LF añadido.
-# @note No modifica la cadena original ni elimina espacios del contenido.
+## @brief Normaliza los finales a LF y separa las líneas físicas del Markdown.
+# @details Divide solo por LF para conservar los índices del parser; los separadores
+# Unicode permanecen dentro de la línea.
+# @param value Texto fuente cuyos finales se normalizan.
+# @return Lista no vacía cuya unión reproduce el texto con finales LF.
+# La última línea puede estar vacía y no recibe un LF añadido.
 def _source_lines(value: str) -> list[str]:
-    # Markdown usa líneas físicas LF. No dividir separadores Unicode del texto.
     parts = value.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     return [line + "\n" for line in parts[:-1]] + [parts[-1]]
 
 
-## @brief Localiza intervalos de matemáticas multilínea que deben protegerse frente a cortes.
-# @details Los mapas de fence y code_block forman las zonas que no se inspeccionan.
-# Fuera de ellas, una línea que empieza por $$ con una sola aparición abre un
-# intervalo, al igual que una apertura con barra inversa y corchete sin cierre
-# en esa línea. opening conserva el inicio y closing el delimitador esperado;
-# una línea posterior que termina en ese cierre completa el intervalo. Si falta
-# el cierre, se protege hasta el final. Los límites son índices de línea con
-# inicio incluido y fin excluido; no se detectan fórmulas cerradas en una sola línea.
-# @param lines Líneas físicas normalizadas y alineadas con los mapas del parser.
-# @param tokens Tokens del mismo Markdown, incluidos sus mapas de bloques de código.
-# @return Lista ordenada de pares (inicio, fin) para los bloques matemáticos detectados.
-# @note Es una detección conservadora de delimitadores, sin evaluar expresiones matemáticas.
+## @brief Localiza bloques matemáticos multilínea para evitar cortes internos.
+# @details Fuera de fence y code_block, abre un rango si la línea empieza por $$
+# y lo contiene una sola vez, o por \[ sin terminar en \]. Una línea posterior
+# que termina en el cierre completa el rango; si falta, lo extiende hasta el final.
+# Las fórmulas cerradas en una sola línea no abren rangos.
+# @param lines Líneas físicas normalizadas, alineadas con los mapas del parser.
+# @param tokens Tokens del mismo Markdown, con los mapas de los bloques de código.
+# @return Pares (inicio incluido, fin excluido) ordenados y medidos en líneas.
 def _display_math_ranges(lines: list[str], tokens) -> list[tuple[int, int]]:
-    # Los bloques de código se omiten al buscar delimitadores de matemáticas en líneas físicas.
+    # Excluimos los bloques de código de la búsqueda de delimitadores matemáticos.
     code = [token.map for token in tokens if token.type in ("fence", "code_block") and token.map]
     ranges = []
     opening = None
@@ -215,25 +184,22 @@ def _display_math_ranges(lines: list[str], tokens) -> list[tuple[int, int]]:
         elif stripped.startswith("\\[") and not stripped.endswith("\\]"):
             opening, closing = index, "\\]"
     if opening is not None:
-        # Un delimitador sin cierre extiende el rango hasta el final de las líneas disponibles.
+        # Protegemos hasta el final si falta el cierre de opening.
         ranges.append((opening, len(lines)))
     return ranges
 
 
-## @brief Obtiene unidades de Markdown que el empaquetado no subdividirá internamente.
-# @details Reúne en boundaries el principio, el final y los inicios mapeados de
-# tokens de nivel cero. Descarta inicios estrictamente interiores a un rango
-# matemático; los bloques del parser también mantienen juntos código y listas.
-# Ordena los límites y une las líneas entre cada par consecutivo, conservando
-# los espacios y separadores dentro de cada unidad, con finales normalizados a LF.
-# @param content Cuerpo de una sección que necesita fragmentarse por bloques.
-# @return Bloques consecutivos cuya concatenación reproduce el contenido con finales LF.
-# @note No impone una cota de tokens: un bloque indivisible puede superar el máximo configurado.
+## @brief Divide el Markdown en bloques que el empaquetado mantendrá completos.
+# @details Corta en los inicios de tokens de nivel cero, salvo los interiores
+# de rangos matemáticos. Los bloques del parser mantienen juntos código y listas.
+# @param content Cuerpo de la sección que se divide.
+# @return Bloques consecutivos cuya unión reproduce el contenido con finales LF.
+# @note Un bloque indivisible puede superar chunk_max_tokens.
 def _markdown_blocks(content: str) -> list[str]:
     lines = _source_lines(content)
     tokens = _md.parse(content)
     math_ranges = _display_math_ranges(lines, tokens)
-    # Los cortes son inicios de bloques del parser, salvo los interiores de un rango matemático.
+    # Reunimos en boundaries los extremos y los inicios de bloques permitidos.
     boundaries = {0, len(lines)}
     for token in tokens:
         if token.level == 0 and token.map is not None:
@@ -244,18 +210,14 @@ def _markdown_blocks(content: str) -> list[str]:
     return ["".join(lines[start:end]) for start, end in zip(ordered, ordered[1:])]
 
 
-## @brief Agrupa secciones pequeñas compatibles y reparte las grandes por bloques completos.
-# @details En la primera pasada buffer solo se fusiona con la sección siguiente
-# cuando comparten padre y exactamente la misma heading_path, y buffer aún no
-# alcanza chunk_min_tokens. Las rutas distintas nunca se fusionan. En la segunda
-# pasada, las secciones que exceden chunk_max_tokens se recorren por bloques:
-# current acumula hasta que el siguiente bloque superaría la cota y entonces se
-# emite. Se preservan orden y ruta; un bloque indivisible puede exceder el máximo,
-# y no se garantiza un mínimo para los fragmentos residuales.
-# @param sections Secciones de origen ordenadas por aparición en el documento.
-# @param settings Configuración con los umbrales estimados chunk_min_tokens y chunk_max_tokens.
-# @return Lista de secciones empaquetadas, reutilizando las originales cuando no hace falta reconstruirlas.
-# @note No modifica los campos de las secciones recibidas ni persiste fragmentos.
+## @brief Fusiona secciones pequeñas de la misma ruta y divide las grandes por bloques.
+# @details Fusiona buffer con la siguiente sección si comparten padre y heading_path
+# y buffer no alcanza chunk_min_tokens. Después divide las que superan chunk_max_tokens.
+# @param sections Secciones ordenadas por aparición en el documento.
+# @param settings Umbrales estimados chunk_min_tokens y chunk_max_tokens.
+# @return Secciones empaquetadas en el mismo orden y con las mismas rutas;
+# reutiliza las originales cuando no necesita reconstruirlas.
+# @note Los bloques indivisibles pueden exceder el máximo y los residuos quedar bajo el mínimo.
 def pack_sections(sections: list[Section], settings: Settings) -> list[Section]:
     """Fusiona secciones pequeñas con la siguiente del mismo padre; subdivide
     las grandes por párrafos. Cotas: CHUNK_MIN_TOKENS / CHUNK_MAX_TOKENS."""
@@ -266,7 +228,7 @@ def pack_sections(sections: list[Section], settings: Settings) -> list[Section]:
             buffer = section
             continue
         same_parent = buffer.heading_path.rsplit(" > ", 1)[0] == section.heading_path.rsplit(" > ", 1)[0]
-        # No fusionar rutas distintas: se perdería el encabezado del buffer.
+        # Exigimos la misma ruta para conservar el contexto del buffer.
         if same_parent and buffer.heading_path == section.heading_path and estimate_tokens(buffer.content) < settings.chunk_min_tokens:
             buffer = Section(
                 section.heading_path,
@@ -284,7 +246,7 @@ def pack_sections(sections: list[Section], settings: Settings) -> list[Section]:
             packed.append(section)
             continue
         paragraphs = _markdown_blocks(section.content)
-        # Se acumulan bloques enteros: uno que exceda el máximo puede quedar sin subdividir.
+        # Acumulamos bloques en current hasta que el siguiente supere chunk_max_tokens.
         current = ""
         for paragraph in paragraphs:
             candidate = current + paragraph
@@ -299,34 +261,27 @@ def pack_sections(sections: list[Section], settings: Settings) -> list[Section]:
     return packed
 
 
-## @brief Ejecuta el troceado completo del Markdown con la política de tamaño configurada.
-# @details Compone split_sections y pack_sections: primero conserva el contexto
-# de encabezados y después agrupa o divide los cuerpos por unidades del parser.
-# Hereda la protección del código y de las matemáticas multilínea, así como el
-# carácter aproximado de las cotas de tokens para bloques indivisibles.
-# @param markdown Markdown fuente que se desea indexar, sin sustituirlo por texto renderizado.
-# @param settings Configuración de tamaños mínimo y máximo de los fragmentos.
-# @return Fragmentos Section ordenados, listos para calcular hashes y reconciliar ocurrencias.
-# @note No consulta la base de datos, no vectoriza y no encola generación.
+## @brief Trocea el Markdown por encabezados y empaqueta sus bloques según el tamaño.
+# @details Combina split_sections y pack_sections para conservar las rutas y
+# mantener completos el código y las matemáticas multilínea.
+# @param markdown Markdown fuente que se indexará.
+# @param settings Tamaños mínimo y máximo estimados de los fragmentos.
+# @return Fragmentos Section en orden, listos para calcular hashes y reconciliar ocurrencias.
 def chunk_markdown(markdown: str, settings: Settings) -> list[Section]:
-    # Primero obtiene secciones por encabezados y después las agrupa o divide según el tamaño estimado.
     return pack_sections(split_sections(markdown), settings)
 
 
-## @brief Intenta vectorizar únicamente fragmentos cuya marca embedded_at sigue vacía.
-# @details pending filtra los fragmentos recibidos sin vectorización confirmada.
-# Solicita sus contenidos en una sola llamada al embedder; una respuesta None
-# conserva todas las marcas para reintentar más tarde. Si hay vectores, zip los
-# asocia por posición y cada inserción en vec_chunks precede a mark_embedded.
-# El cliente habitual valida cantidad y dimensión; este helper no repite esa
-# validación y solo procesa los pares efectivamente devueltos por zip.
-# @param session Sesión de la transacción donde se insertan vectores y se actualizan marcas.
-# @param chunks Fragmentos persistidos candidatos, con identificador disponible para vec_chunks.
-# @param settings Configuración recibida por compatibilidad de la interfaz; el cuerpo no la consulta.
-# @param embedder Cliente que devuelve vectores válidos o None si el servicio no está disponible.
-# @return None; los vectores y las marcas quedan incorporados a la transacción del llamador.
-# @exception SQLAlchemyError Si falla la inserción de un vector en la tabla vec_chunks.
-# @note Puede llamar al servicio remoto y ejecutar SQL, pero no hace commit ni rollback.
+## @brief Vectoriza los fragmentos pendientes si el servicio responde.
+# @details Solicita en una llamada los contenidos con embedded_at vacío.
+# Si recibe None, conserva las marcas para reintentar; si recibe vectores, los inserta
+# en vec_chunks antes de marcar los fragmentos. Procesa solo los pares que produce zip;
+# la validación de cantidad y dimensión corresponde al cliente.
+# @param session Sesión donde se insertan los vectores y se actualizan las marcas.
+# @param chunks Fragmentos persistidos, con ID disponible para vec_chunks.
+# @param settings Configuración de la interfaz; esta función no la consulta.
+# @param embedder Cliente que devuelve vectores o None si no puede obtenerlos.
+# @exception SQLAlchemyError Si falla la inserción en vec_chunks.
+# @note Acumula los cambios en la transacción del llamador, sin commit ni rollback.
 def _embed_chunks_lazy(
     session: Session, chunks: list[DocumentChunk], settings: Settings, embedder: EmbeddingClient
 ) -> None:
@@ -338,41 +293,33 @@ def _embed_chunks_lazy(
     vectors = embedder.embed([c.content for c in pending])
     if vectors is None:
         return
-    # zip asocia cada vector por posición; solo esos fragmentos se marcan como vectorizados.
+    # Asociamos los vectores por posición con zip.
     for chunk, vector in zip(pending, vectors):
         insert_chunk_vector(session, chunk.id, vector)
         mark_embedded(chunk)
 
 
-## @brief Reconcilia un documento y sus fragmentos con el Markdown recibido y confirma la ingesta.
-# @details Valida la ruta antes de reservar escritura y calcula doc_hash sobre
-# el Markdown literal. Si coinciden hash y CHUNKER_VERSION, limpia deleted_at,
-# reintenta vectores pendientes y, si reapareció el documento, restaura preguntas
-# suspendidas por origen y programa su proyección; devuelve unchanged sin retocar
-# material_type. En otro caso crea o actualiza el documento y calcula secciones.
-# available agrupa por hash colas de ocurrencias, priorizando fragmentos vigentes
-# por ordinal y después históricos por ID. Cada sección consume una sola ocurrencia;
-# los ordinales pasan primero a una banda negativa temporal para evitar colisiones.
-# Reutilizar contenido cambiado invalida el vector, y cambiar contenido o ruta
-# invalida trabajos. Los fragmentos sobrantes conservan ID y texto, reciben ordinal
-# negativo y, si estaban vigentes, se retiran con suspensión reversible de preguntas
-# activas. Solo se restauran suspensiones por origen cuyo documento y fragmento
-# vuelven a estar disponibles; no se reinician estados de repaso ni se generan preguntas.
-# @param session Sesión de escritura; el commit confirma también cualquier cambio pendiente que ya contenga.
-# @param course Curso persistido al que pertenece la ruta relativa del documento.
-# @param relative_path Ruta relativa segura dentro del curso, usada como clave junto con course.id.
-# @param markdown Texto fuente completo; esta función lo indexa y no escribe el archivo de entrada.
-# @param material_type Clasificación que se guarda al crear o reconciliar, excepto en la salida unchanged.
-# @param settings Configuración de rutas, hashes, troceado y publicación de proyecciones.
-# @param embedder Cliente de vectorización diferida; su indisponibilidad habitual no impide la ingesta.
-# @return Tupla (Document, outcome), con outcome igual a new, changed o unchanged; en la rama reconciliada
-# expira chunks.
-# @exception UnsafePathError Si la ruta, el slug o su resolución incumplen el confinamiento del curso.
-# @exception UnicodeEncodeError Si el Markdown literal no puede codificarse como UTF-8 para calcular su hash.
-# @exception SQLAlchemyError Si fallan consultas, flush, vectores o el commit de la reconciliación.
-# @note Hace commit incluso en unchanged y no ejecuta rollback propio ante errores.
-# La rama reconciliada programa proyección cuando había fragmentos anteriores;
-# las publicaciones posteriores al commit son reparables mediante projection_dirty.
+## @brief Reconcilia el documento y sus fragmentos con el Markdown y confirma la ingesta.
+# @details Valida la ruta y calcula doc_hash sobre el texto literal. Si coinciden
+# el hash y CHUNKER_VERSION, reutiliza los fragmentos y reintenta sus vectores pendientes.
+# Si el documento reaparece, restaura las preguntas suspendidas por origen y programa
+# su proyección. En la reconciliación completa consume una ocurrencia por hash,
+# retira los fragmentos sobrantes y suspende sus preguntas activas sin borrar su historial.
+# @param session Sesión de escritura; el commit incluye sus cambios pendientes previos.
+# @param course Curso persistido del documento.
+# @param relative_path Ruta dentro del curso, usada como clave junto con course.id.
+# @param markdown Texto fuente completo que se indexa; el archivo de entrada no se escribe.
+# @param material_type Clasificación que se guarda, salvo en la salida unchanged.
+# @param settings Configuración de rutas, hashes, tamaños y proyecciones.
+# @param embedder Cliente de vectores; una respuesta None permite continuar la ingesta.
+# @return Tupla (Document, outcome), con outcome new, changed o unchanged.
+# La reconciliación completa expira la relación chunks para recargarla después.
+# @exception UnsafePathError Si la ruta o el slug incumplen el confinamiento del curso.
+# @exception UnicodeEncodeError Si el Markdown literal no puede codificarse en UTF-8.
+# @exception SQLAlchemyError Si falla la reserva de escritura, una consulta, flush, vectores o commit.
+# @note Hace commit incluso en unchanged, sin rollback propio. La reconciliación
+# completa programa proyección si había fragmentos anteriores; projection_dirty
+# permite reintentar la publicación tras el commit. Conserva los estados de repaso.
 def ingest_document(
     session: Session,
     course: Course,
@@ -387,7 +334,7 @@ def ingest_document(
     suspende las preguntas de los fragmentos desaparecidos."""
     validate_relative(relative_path)
     course_path(settings, course.slug, relative_path)
-    # La ingesta abre la escritura y confirma aquí; el hash global usa el Markdown sin normalizar.
+    # Reservamos la escritura antes de consultar el documento.
     begin_write(session)
     doc_hash = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
     document = session.execute(
@@ -397,13 +344,13 @@ def ingest_document(
     ).scalar_one_or_none()
 
     if document is not None and document.content_hash == doc_hash and document.chunker_version == CHUNKER_VERSION:
-        # Sin cambios de contenido ni versión se reutilizan los fragmentos y se reintentan vectores pendientes.
+        # Reutilizamos los fragmentos vigentes y reintentamos sus vectores pendientes.
         was_deleted = document.deleted_at is not None
         document.deleted_at = None
         current = [chunk for chunk in document.chunks if chunk.retired_at is None]
         _embed_chunks_lazy(session, current, settings, embedder)
         if was_deleted:
-            # La reaparición restaura preguntas suspendidas por su origen y programa su proyección.
+            # Restauramos las preguntas cuyo origen vuelve a estar disponible.
             _restore_source_questions(session, document)
             project_document_questions(session, document, settings)
         session.commit()
@@ -427,21 +374,17 @@ def ingest_document(
     document.material_type = material_type
     document.deleted_at = None
     old_chunks = list(document.chunks)
-    # Cada hash tiene una cola de ocurrencias. Primero las vigentes, luego las
-    # históricas; nunca convertir un conjunto en correspondencia uno-a-uno.
+    # Reservamos una cola por hash para conservar sus ocurrencias repetidas.
     available = defaultdict(deque)
-    ## @brief Clave del callback de ordenación que prioriza ocurrencias vigentes antes que históricas.
-    # @details La tupla sitúa primero retired_at vacío, después ordinal para
-    # vigentes o ID para retirados, y finalmente ID para desempatar. Así las
-    # colas por hash reutilizan primero la procedencia actual de cada aparición.
-    # @param c Fragmento anterior del documento que se está reconciliando.
+    ## @brief Prioriza las ocurrencias vigentes al ordenar los fragmentos anteriores.
+    # @details Ordena las vigentes por ordinal y las retiradas por ID; desempata por ID.
+    # @param c Fragmento anterior que se ordena.
     # @return Tupla (está_retirado, ordinal_o_id, id) usada por sorted.
-    # @note El callback no modifica fragmentos; solo determina el orden de available.
     for chunk in sorted(old_chunks, key=lambda c: (
         c.retired_at is not None, c.ordinal if c.retired_at is None else c.id, c.id,
     )):
         available[chunk.content_hash].append(chunk)
-    # Una banda temporal negativa aparta todos los ordinales antes de asignar el nuevo orden.
+    # Reservamos desde temporary_floor hacia abajo una banda de ordinales sin colisiones.
     temporary_floor = min([0] + [min(c.ordinal, -c.id) for c in old_chunks]) - len(old_chunks) - 1
     for i, chunk in enumerate(old_chunks):
         chunk.ordinal = temporary_floor - i
@@ -449,17 +392,17 @@ def ingest_document(
 
     chunks = []
     for ordinal, section in enumerate(new_sections):
-        # El ordinal sigue la nueva lista; cada aparición consume como máximo un fragmento del mismo hash.
+        # Consumimos una ocurrencia del mismo hash para cada sección nueva.
         section_hash = content_hash(section.content, settings)
         chunk = available[section_hash].popleft() if available[section_hash] else None
         if chunk is None:
             chunk = DocumentChunk(document_id=document.id, content_hash=section_hash)
             session.add(chunk)
         elif chunk.content != section.content:
-            # Un hash normalizado puede coincidir aunque cambie el texto que alimentó al vector.
+            # Invalidamos el vector si cambia el texto aunque coincida el hash normalizado.
             _remove_chunk_vector(session, chunk)
         if chunk.id is not None and (chunk.content != section.content or chunk.heading_path != section.heading_path):
-            # También un cambio de ruta invalida los trabajos de esta procedencia reutilizada.
+            # Invalidamos los trabajos si cambia el contenido o la ruta de encabezados.
             _invalidate_chunk_jobs(session, chunk)
         chunk.ordinal = ordinal
         chunk.content = section.content
@@ -467,12 +410,12 @@ def ingest_document(
         chunk.retired_at = None
         chunks.append(chunk)
 
-    # Solo los IDs ya persistidos pueden corresponder a fragmentos anteriores que deban conservarse vigentes.
+    # Reunimos en retained los IDs persistidos que siguen vigentes.
     retained = {chunk.id for chunk in chunks if chunk.id is not None}
     for chunk in old_chunks:
         if chunk.id in retained:
             continue
-        # Conserva contenido e ID para la procedencia histórica de preguntas/jobs.
+        # Asignamos -chunk.id y conservamos el texto y la procedencia histórica.
         chunk.ordinal = -chunk.id
         if chunk.retired_at is None:
             chunk.retired_at = utcnow()
@@ -487,7 +430,7 @@ def ingest_document(
     _restore_source_questions(session, document)
     _embed_chunks_lazy(session, chunks, settings, embedder)
     if old_chunks:
-        # La intención de proyectar se registra en esta transacción; la publicación se intenta tras el commit.
+        # Programamos la proyección para publicarla después del commit.
         project_document_questions(session, document, settings)
     session.commit()
     session.expire(document, ["chunks"])
@@ -495,31 +438,24 @@ def ingest_document(
 
 
 ## @brief Elimina el vector de un fragmento y lo marca pendiente de vectorización.
-# @details Borra vec_chunks por rowid igual a chunk.id y pone embedded_at a None.
-# La eliminación SQL es tolerante a la ausencia de fila; el contenido, el estado
-# de retiro y la identidad del fragmento permanecen disponibles para el historial.
-# @param session Sesión de la transacción donde se ejecuta el borrado del índice vectorial.
-# @param chunk Fragmento persistido cuyo vector ya no representa el origen vigente.
-# @return None; el borrado y la marca se aplican a la transacción actual.
+# @details Borra vec_chunks por rowid=chunk.id y limpia embedded_at, aunque no hubiera vector.
+# @param session Sesión donde se borra el vector.
+# @param chunk Fragmento persistido que queda pendiente de vectorización.
 # @exception SQLAlchemyError Si falla el DELETE sobre vec_chunks.
-# @note No hace commit ni rollback y permite un reintento posterior de vectorización.
+# @note Acumula los cambios sin commit ni rollback.
 def _remove_chunk_vector(session: Session, chunk: DocumentChunk) -> None:
     session.execute(text("DELETE FROM vec_chunks WHERE rowid=:id"), {"id": chunk.id})
     chunk.embedded_at = None
 
 
-## @brief Invalida trabajos no definitivos asociados a un origen retirado o modificado.
-# @details Selecciona por chunk.id trabajos pending, claimed o failed que aún
-# tienen invalidated_at vacío. Los pasa a failed, registra la fecha y el motivo
-# de invalidación y elimina la caducidad de la concesión. No altera trabajos
-# completados ni vuelve a marcar los que ya estaban invalidados.
-# @param session Sesión usada para consultar trabajos y acumular sus modificaciones.
-# @param chunk Fragmento persistido cuya procedencia dejó de ser válida para esos trabajos.
-# @return None; las entidades seleccionadas quedan modificadas en la sesión.
-# @exception SQLAlchemyError Si falla la consulta o un autoflush asociado a ella.
-# @note No confirma la transacción ni elimina el historial de trabajos.
+## @brief Invalida los trabajos de un fragmento retirado o modificado.
+# @details Pasa a failed los trabajos pending, claimed o failed con invalidated_at vacío.
+# Registra fecha y motivo de invalidación y limpia lease_expires_at.
+# @param session Sesión que consulta y modifica los trabajos.
+# @param chunk Fragmento persistido cuyo origen dejó de ser válido.
+# @exception SQLAlchemyError Si falla la consulta o un autoflush asociado.
+# @note Conserva el historial de trabajos y deja el commit al llamador.
 def _invalidate_chunk_jobs(session: Session, chunk: DocumentChunk) -> None:
-    # Solo se invalidan trabajos pendientes, reclamados o fallidos que todavía no tengan marca de invalidación.
     for job in session.scalars(select(Job).where(
         Job.chunk_id == chunk.id, Job.status.in_(["pending", "claimed", "failed"]),
         Job.invalidated_at.is_(None),
@@ -530,43 +466,38 @@ def _invalidate_chunk_jobs(session: Session, chunk: DocumentChunk) -> None:
         job.lease_expires_at = None
 
 
-## @brief Reactiva únicamente preguntas suspendidas por una pérdida de origen ya resuelta.
-# @details Recorre tanto preguntas vinculadas directamente al documento como por
-# fragmento, incluidos los históricos. Exige source_suspended y status suspended,
-# un documento sin deleted_at y, cuando existe chunk_id, un fragmento existente
-# sin retired_at. Al restaurar cambia status a active y limpia source_suspended;
-# las suspensiones manuales o debidas a la sincronización permanecen intactas.
-# @param session Sesión que obtiene preguntas y, cuando procede, su fragmento de origen.
-# @param document Documento cuya disponibilidad y procedencias se vuelven a comprobar.
-# @return None; las preguntas elegibles quedan activas en la transacción actual.
+## @brief Reactiva las preguntas suspendidas por origen cuando este vuelve a estar disponible.
+# @details Examina asociaciones directas y por fragmento, incluidas las históricas.
+# Exige source_suspended, status suspended y un documento sin deleted_at;
+# si hay chunk_id, exige además un fragmento existente sin retired_at.
+# Al reactivar, limpia source_suspended; las suspensiones manuales se conservan.
+# @param session Sesión que consulta las preguntas y sus fragmentos.
+# @param document Documento cuyo origen se comprueba.
 # @exception SQLAlchemyError Si falla la consulta de preguntas o la carga de un fragmento.
-# @note No hace commit ni reinicia question_states, intervalos o historial de repaso.
+# @note Deja el commit al llamador y conserva question_states y el historial de repaso.
 def _restore_source_questions(session: Session, document: Document) -> None:
     for question in document_questions(session, document):
-        # Solo restaura suspensiones por origen si el documento no está eliminado.
-        # Cuando hay vínculo a fragmento, también exige que exista y no esté retirado.
+        # Seleccionamos las preguntas suspendidas por pérdida de origen.
         if not question.source_suspended or question.status != "suspended":
             continue
         chunk = session.get(DocumentChunk, question.chunk_id) if question.chunk_id else None
+        # Comprobamos la disponibilidad del documento y del fragmento, si lo hay.
         if document.deleted_at is None and (question.chunk_id is None or (chunk and chunk.retired_at is None)):
             question.status = "active"
             question.source_suspended = False
 
 
-## @brief Confirma manualmente un lote de trabajos de generación para fragmentos vigentes.
-# @details Reserva escritura, desduplica document_ids conservando el orden y
-# omite documentos ausentes o eliminados y fragmentos retirados. Para cada
-# fragmento evita otro generate_chunk pending o claimed; los trabajos fallidos
-# o completados no bloquean un nuevo encolado. generation_payload captura foco,
-# contexto y preguntas a evitar; cada alta se envía con flush y prioridad manual.
-# @param session Sesión de escritura cuyo contenido pendiente se confirmará junto con el lote.
-# @param document_ids Identificadores de documentos solicitados, con posibles repeticiones.
-# @param settings Configuración de prioridad y del contexto incluido en los payloads de generación.
-# @return Cantidad de trabajos nuevos añadidos y confirmados, sin contar los ya existentes.
-# @exception SQLAlchemyError Si fallan la reserva de escritura, consultas, construcción SQL del contexto,
-# flush o commit.
-# @note Hace un commit al finalizar, incluso si no encola nada; no genera preguntas
-# directamente, no llama al modelo y no ejecuta rollback propio si hay un error.
+## @brief Encola y confirma un lote manual de generación para fragmentos vigentes.
+# @details Omite documentos ausentes o eliminados y fragmentos retirados.
+# Evita otro generate_chunk pending o claimed para el mismo chunk.id; los fallidos
+# y completados permiten un nuevo trabajo. generation_payload captura foco, contexto
+# y preguntas a evitar; cada alta usa priority_manual y se envía con flush.
+# @param session Sesión cuyo contenido pendiente se confirma junto con el lote.
+# @param document_ids IDs solicitados, con posibles repeticiones.
+# @param settings Configuración de prioridad y contexto de generación.
+# @return Número de trabajos nuevos confirmados.
+# @exception SQLAlchemyError Si falla la reserva de escritura, consultas, contexto SQL, flush o commit.
+# @note Hace commit aunque no encole trabajos, sin rollback propio ni llamada al modelo.
 def enqueue_generation(
     session: Session, document_ids: list[int], settings: Settings
 ) -> int:
@@ -575,7 +506,7 @@ def enqueue_generation(
     from .generation import generation_payload
     begin_write(session)
     enqueued = 0
-    # Se deduplican documentos conservando su orden de entrada y se omiten los eliminados.
+    # Recorremos los IDs sin repeticiones y en su orden de entrada.
     for document_id in dict.fromkeys(document_ids):
         document = session.get(Document, document_id)
         if document is None or document.deleted_at is not None:
@@ -583,7 +514,7 @@ def enqueue_generation(
         for chunk in document.chunks:
             if chunk.retired_at is not None:
                 continue
-            # La consulta evita otro generate_chunk pendiente o reclamado para este ID de fragmento.
+            # Comprobamos si el fragmento ya tiene un generate_chunk pendiente o reclamado.
             already = session.execute(
                 select(Job).where(
                     Job.type == "generate_chunk",
@@ -606,30 +537,29 @@ def enqueue_generation(
     return enqueued
 
 
-## @brief Reescanea manualmente los cursos en disco y reconcilia altas, cambios y desapariciones.
-# @details Crea courses si falta y recorre sus directorios en orden, validando
-# slugs y rutas. course.yaml aporta solo nombre y descripción del curso y se
-# valida como mapa; no sustituye al Markdown fuente de los materiales. Explora
-# archivos *.md en los subdirectorios de MATERIAL_SUBDIRS y anota en seen_paths
-# cada par (course.id, ruta). Cada ingest_document confirma su propia operación.
-# Al terminar compara todos los documentos con seen_paths y con la existencia
-# real del archivo: solo una ausencia efectiva aún no marcada fija deleted_at,
-# suspende preguntas activas por origen, elimina vectores, invalida trabajos y
-# programa proyecciones. No borra preguntas ni reinicia estados de repaso.
-# @param session Sesión compartida por las ingestas y la reconciliación final de eliminaciones.
-# @param settings Configuración del almacén, el troceado, los hashes y las proyecciones.
-# @param embedder Cliente utilizado para reintentar o crear vectores durante cada ingesta.
-# @return Contadores courses, documents_new, documents_changed y documents_gone; courses cuenta solo altas de
-# curso.
-# @exception UnsafePathError Si encuentra slugs, rutas o enlaces simbólicos no permitidos dentro del almacén.
-# @exception ValueError Si course.yaml no es un mapa con nombre no vacío y descripción de tipo cadena.
-# @exception YAMLError Si course.yaml contiene YAML que safe_load no puede interpretar.
-# @exception OSError Si falla la creación de directorios, el recorrido o la lectura de los archivos.
-# @exception UnicodeError Si no puede decodificarse un archivo o codificarse el Markdown para su hash.
-# @exception SQLAlchemyError Si falla una consulta, un flush o cualquiera de los commits.
-# @note No es una transacción global: quedan confirmadas ingestas y metadatos de
-# curso previos aunque un archivo posterior falle. El commit final confirma los
-# cambios restantes y las desapariciones; no hay rollback propio, watcher ni generación automática.
+## @brief Reescanea los cursos en disco y reconcilia documentos nuevos, editados o desaparecidos.
+# @details Crea courses si falta y recorre sus directorios en orden, validando slugs
+# y rutas. Lee nombre y descripción de course.yaml; usa slug y cadena vacía por defecto.
+# Sustituye por un mapa vacío los valores YAML que se evalúan como falsos.
+# Ingiere los *.md de MATERIAL_SUBDIRS y registra los pares (course.id, ruta) visitados.
+# Si un documento no visitado tampoco existe en disco y aún no tiene deleted_at,
+# lo marca eliminado, suspende sus preguntas activas por origen, elimina vectores,
+# invalida trabajos y programa su proyección.
+# @param session Sesión compartida por las ingestas y la revisión de desapariciones.
+# @param settings Configuración del almacén, troceado, hashes y proyecciones.
+# @param embedder Cliente que obtiene vectores durante cada ingesta.
+# @return Contadores courses, documents_new, documents_changed y documents_gone;
+# courses cuenta solo los cursos creados.
+# @exception UnsafePathError Si un slug, una ruta o un enlace simbólico incumple las reglas del almacén.
+# @exception ValueError Si los metadatos efectivos no son un mapa, el nombre está vacío
+# o no es texto, o la descripción no es texto.
+# @exception YAMLError Si safe_load no puede interpretar course.yaml.
+# @exception OSError Si falla la creación de directorios, el recorrido o la lectura.
+# @exception UnicodeError Si falla la decodificación de archivos o la codificación del Markdown.
+# @exception SQLAlchemyError Si falla la reserva de escritura, una consulta, flush o commit.
+# @note Cada ingest_document hace commit y el commit final confirma lo restante.
+# Un error posterior puede dejar ingestas y metadatos previos confirmados; no hay rollback propio.
+# Conserva las preguntas y sus estados de repaso; la generación requiere confirmación manual.
 def rescan(
     session: Session, settings: Settings, embedder: EmbeddingClient
 ) -> dict:
@@ -640,7 +570,7 @@ def rescan(
     courses_dir = data_path(settings, "courses")
     courses_dir.mkdir(parents=True, exist_ok=True)
 
-    # La presencia se identifica por curso y ruta relativa; cada llamada de ingesta hace commit.
+    # Registramos la presencia por curso y ruta relativa en seen_paths.
     seen_paths: set[tuple[int, str]] = set()
     for course_dir in sorted(p for p in courses_dir.iterdir() if p.is_dir()):
         slug = course_dir.name
@@ -689,12 +619,12 @@ def rescan(
         if (document.course_id, document.relative_path) in seen_paths:
             continue
         file_path = course_path(settings, document.course.slug, document.relative_path)
-        # No haber recorrido una ruta no implica borrado: se comprueba también si el archivo existe.
+        # Comprobamos también en disco las rutas que no hemos recorrido.
         if file_path.exists():
             continue
         if document.deleted_at is not None:
             continue
-        # Archivo eliminado: suspender preguntas (reversible), nunca borrarlas.
+        # Marcamos la desaparición para suspender las preguntas de forma reversible.
         document.deleted_at = utcnow()
         for question in document_questions(session, document):
             if question.status == "active":

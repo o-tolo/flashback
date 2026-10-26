@@ -1,5 +1,8 @@
 # Contrato Core–Mobile v1
 
+Para entender el recorrido antes de consultar los DTO, empieza por la
+[guía del Core](GUIA_DEL_CORE.md) y el [mapa del código](MAPA_DEL_CODIGO.md).
+
 El Core conserva FSRS y el historial autoritativo. El móvil mantiene una réplica
 parcial lógica y una outbox persistente. No copia SQLite ni solicita al Core
 cada conjunto de preguntas. Esta entrega no incluye cliente móvil ni FSRS local.

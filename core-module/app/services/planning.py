@@ -1,12 +1,8 @@
 ## @file planning.py
-# @brief Construye el plan diario con estado FSRS, cupos locales y reparto ponderado.
-# @details Separa el cómputo del consumo canónico, la elegibilidad de preguntas y
-# la selección determinista. Los instantes persistidos se comparan como UTC sin
-# tzinfo; los límites diarios proceden de medianoches en la zona IANA del usuario,
-# incluidos sus cambios de horario. Los pesos de grupo se combinan mediante
-# fracciones exactas y un índice entero de eventos, sin recorrer el historial.
-# @note Generar un plan no registra respuestas, no reserva cupos y no reprograma
-# estados FSRS; los presupuestos cambian cuando se incorporan registros de repaso.
+# @brief Construye el plan diario con estado FSRS, cupos locales y reparto por pesos.
+# @details Cuenta el consumo de ReviewLog, filtra preguntas elegibles y selecciona
+# candidatas con un orden reproducible. Compara las fechas persistidas como UTC sin tzinfo.
+# @note Generar un plan no registra respuestas, reserva cupos ni reprograma estados FSRS.
 """Plan diario reproducible: FSRS, cuotas reales y reparto por pesos sin inanición."""
 
 from collections import Counter
@@ -23,194 +19,142 @@ from .mcq import is_valid_mcq
 from .questions import review_state_is_valid
 
 
-## @brief Obtiene la fecha local y sus límites de consulta en UTC sin zona adjunta.
-# @details Convierte now a ZoneInfo(timezone_name) para determinar day. Construye
-# por separado la medianoche de day y la del día local siguiente, convierte ambas
-# a UTC y elimina tzinfo para ajustarse al almacenamiento de ReviewLog.
-# El intervalo resultante es [start, end): incluye el inicio y excluye el final.
-# Al convertir cada medianoche se respetan los cambios de horario de verano
-# (DST); un día local no tiene por qué durar 86400 segundos, por ejemplo 23 o 25 horas.
+## @brief Calcula la fecha local y sus límites de consulta en UTC sin tzinfo.
+# @details Respeta los cambios de horario de la zona IANA: un día local puede durar
+# 23 o 25 horas en lugar de 86400 segundos.
 # @param now datetime de referencia, preferiblemente con zona; si no tiene tzinfo,
 # astimezone lo interpreta en la zona local del proceso, sin asumir aquí UTC.
 # @param timezone_name Nombre IANA válido de la zona del usuario, como Europe/Madrid.
-# @return Tupla (day, start, end): fecha local y dos datetime que representan UTC
-# sin tzinfo, aptos para filtrar reviewed_at con inicio inclusivo y fin exclusivo.
+# @return Tupla (day, start, end): fecha local y dos datetime UTC sin tzinfo para
+# filtrar reviewed_at en [start, end), con inicio inclusivo y fin exclusivo.
 # @exception ZoneInfoNotFoundError Si no está disponible la zona IANA solicitada.
 # @exception ValueError Si el nombre no es una clave válida para ZoneInfo.
 # @exception OverflowError Si el día siguiente o una conversión excede el rango de datetime.
-# @note No modifica now ni consulta la base de datos; devuelve nuevos objetos temporales.
 def local_day_bounds(now, timezone_name):
-    # tz conserva las reglas históricas de la zona; day es una fecha, no un instante UTC.
+    # Obtenemos day en la zona del usuario.
     tz = ZoneInfo(timezone_name)
     day = now.astimezone(tz).date()
-    # Cada límite nace en su propia medianoche local: no se suman 24 horas al inicio UTC.
+    # Convertimos cada medianoche local a UTC por separado para respetar los cambios de horario.
     start = datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
     end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
     return day, start, end
 
 
-## @brief Cuenta las respuestas del día local y las preguntas estrenadas ese día.
-# @details Usa local_day_bounds para acotar reviewed_at al intervalo [start, end).
-# reviews cuenta todas las filas de ReviewLog de ese día, aunque varias pertenezcan
-# a la misma pregunta. firsts agrupa todo el historial por question_id y obtiene
-# min(reviewed_at); new cuenta los mínimos que caen en el intervalo del día local.
-# Así, una pregunta consume el cupo de nuevas una sola vez en su primera fecha de
-# respuesta, mientras cada respuesta consume una unidad del presupuesto total.
-# No se filtran cursos ni grupos: el consumo es global incluso para planes filtrados.
+## @brief Cuenta las respuestas y las primeras respuestas por pregunta del día local.
+# @details Cada respuesta consume una unidad del presupuesto total; cada pregunta
+# consume el cupo de nuevas solo el día de su primera respuesta histórica.
+# El consumo es global, también para planes filtrados por asignatura o grupo.
 # @param session Sesión SQLAlchemy desde la que se consulta el historial canónico.
 # @param settings Configuración con user_timezone, usada para delimitar el día de estudio.
 # @param now datetime de referencia; se recomienda zona explícita para evitar depender
 # de la zona del proceso al calcular el día local.
-# @return Tupla (day, reviews, new), con una date local y dos contadores enteros
-# no negativos; ambas consultas COUNT devuelven cero cuando no hay filas aplicables.
+# @return Tupla (day, reviews, new): fecha local, número de respuestas y número de
+# preguntas respondidas por primera vez ese día; los contadores valen cero si no hay filas.
 # @exception ZoneInfoNotFoundError Si la zona configurada no está disponible.
 # @exception ValueError Si user_timezone no es una clave válida para ZoneInfo.
 # @exception OverflowError Si los límites del día exceden el rango de datetime.
 # @exception sqlalchemy.exc.SQLAlchemyError Si falla alguna consulta al historial.
-# @note No inserta repasos ni confirma transacciones; las consultas usan la sesión
-# recibida y pueden provocar su autoflush si está habilitado. No ven la cola pendiente
-# que todavía no haya sido incorporada al Core.
+# @note Consulta ReviewLog en la sesión recibida, con su autoflush si está habilitado.
+# Excluye la cola pendiente que aún no se haya incorporado al Core.
 def daily_usage(session, settings, now):
     day, start, end = local_day_bounds(now, settings.user_timezone)
-    # reviews mide filas de respuesta dentro del día, no preguntas distintas.
+    # Contamos en reviews todas las respuestas de [start, end), incluidas las repetidas.
     reviews = session.scalar(select(func.count()).select_from(ReviewLog).where(
         ReviewLog.reviewed_at >= start, ReviewLog.reviewed_at < end))
-    # firsts conserva el primer instante de cada pregunta en todo el historial,
-    # antes de aplicar el filtro diario; new cuenta esas primeras respuestas.
+    # Recuperamos en firsts el menor reviewed_at de cada question_id en todo el historial.
     firsts = select(ReviewLog.question_id, func.min(ReviewLog.reviewed_at).label("first_at")).group_by(ReviewLog.question_id).subquery()
+    # Contamos en new los primeros instantes que caen dentro del día local.
     new = session.scalar(select(func.count()).select_from(firsts).where(firsts.c.first_at >= start, firsts.c.first_at < end))
     return day, reviews, new
 
 
-## @brief Identifica el grupo del evento situado en index dentro del reparto ponderado.
-# @details Cada grupo produce un flujo infinito de tiempos virtuales k/peso para
-# k = 1, 2, ...; la mezcla ordena esos eventos por tiempo y, en empates, por ID de grupo.
-# index es una posición entera desde cero en esa mezcla, no un tiempo ni una cuota.
-# exact convierte str(value) a Fraction, representando exactamente el texto decimal
-# de cada peso; total suma esos racionales. No recupera precisión que el float de
-# entrada ya hubiese perdido, pero el salto y las comparaciones posteriores son exactos.
-# Para el tiempo virtual index/total, counts[g] = floor(index * peso[g] / total)
-# cuenta los eventos de cada flujo no posteriores a ese tiempo. Su suma no supera
-# index, por lo que se puede saltar ese prefijo sin rebasar el evento buscado.
-# remaining = index - sum(counts) + 1 incluye el evento objetivo; cada paso elige
-# el menor siguiente tiempo (counts[g] + 1)/peso[g] y desempata por el menor ID.
-# Solo queda un número de pasos acotado por len(weights)+1, aun con índices grandes;
-# el índice se conserva como entero de Python y no se aproxima mediante float.
-# @param weights Diccionario no vacío de ID enteros a pesos finitos estrictamente
-# positivos, expresados como magnitudes relativas sin unidades. El contrato exige
-# esos valores; la función no implementa una validación previa de sus rangos.
-# @param index Índice entero no negativo del evento global que se desea consultar.
-# @return ID entero del grupo al que corresponde exactamente ese evento de la mezcla.
+## @brief Recupera el grupo del evento situado en index dentro del reparto por pesos.
+# @details Mezcla los tiempos virtuales k/peso de cada grupo, para k = 1, 2, ...,
+# y desempata por el menor ID. Salta un prefijo mediante Fraction y conserva index
+# como entero; quedan como máximo len(weights)+1 selecciones, incluso con índices grandes.
+# @param weights Diccionario no vacío de ID enteros a pesos relativos sin unidades,
+# finitos y estrictamente positivos. Presupone estos valores sin validar sus rangos.
+# @param index Posición entera no negativa del evento en la mezcla, contada desde cero.
+# @return ID entero del grupo al que corresponde el evento solicitado.
 # @exception ValueError Si weights está vacío o Fraction no puede interpretar el
 # texto de algún peso, por ejemplo una representación de NaN o infinito.
 # @exception ZeroDivisionError Si un peso nulo o un total nulo provoca una división
 # por cero al incumplirse el contrato de pesos estrictamente positivos.
-# @note No modifica weights ni conserva un cursor entre llamadas; el mismo conjunto
-# de pesos y el mismo índice reproducen el resultado sin recorrer eventos anteriores.
 def weighted_group_at(weights: dict[int, float], index: int) -> int:
     """Enésimo evento de los streams k/peso, k=1,2,...; desempate por ID.
 
     Se saltan los eventos anteriores a index/suma_pesos mediante aritmética
     racional. Quedan como máximo len(weights)+1 pasos, incluso tras muchos días.
     """
-    # exact conserva un racional por grupo a partir de su representación decimal.
+    # Convertimos str(value) a racionales en exact, sin recuperar precisión perdida en el float.
     exact = {key: Fraction(str(value)) for key, value in weights.items()}
-    # total fija la escala virtual; counts permite saltar el prefijo de cada flujo.
+    # Sumamos los pesos en total para fijar la escala del tiempo virtual.
     total = sum(exact.values())
+    # Saltamos counts[g] = floor(index * exact[g] / total) eventos por grupo, sin rebasar index en total.
     counts = {key: int(index * value // total) for key, value in exact.items()}
-    # remaining incluye la selección final; los empates del prefijo ya contado
-    # no afectan al objetivo porque nunca se han saltado más de index eventos.
+    # Incluimos el evento objetivo en los remaining pasos: index - sum(counts.values()) + 1.
     remaining = index - sum(counts.values()) + 1
     for _ in range(remaining):
-        # chosen compara (tiempo racional, ID), por lo que no depende del orden del dict.
+        # Elegimos el menor tiempo siguiente, (counts[key] + 1) / exact[key], y desempatamos por ID.
         chosen = min(exact, key=lambda key: (Fraction(counts[key] + 1) / exact[key], key))
         counts[chosen] += 1
     return chosen
 
 
-## @brief Vincula una pregunta elegible con su asignatura, estado y prioridad de recuerdo.
-# @details Es la unidad interna que produce build_daily_plan y consume
-# select_candidates. Las referencias ORM permanecen ligadas a la sesión de origen;
-# is_new determina la fase de selección y retrievability ordena los repasos.
-# @note La dataclass no valida el dominio ni copia o persiste las entidades que recibe.
+## @brief Agrupa una pregunta elegible con su asignatura, estado y prioridad de recuerdo.
+# @details build_daily_plan crea estas candidatas y select_candidates las ordena.
+# @note Conserva referencias ORM de la sesión de origen sin validar ni copiar las entidades.
 @dataclass
 class Candidate:
-    ## @brief Entidad ORM de la pregunta activa y de tipo mcq que se puede seleccionar.
-    # @details Aporta el contenido, course_id y el ID textual usado en el último
-    # desempate; es una referencia a la entidad original, no una copia de DTO.
+    ## @brief Conserva la pregunta ORM activa de tipo mcq; su ID textual resuelve el último desempate.
     question: Question
-    ## @brief Asignatura ORM elegible a la que pertenece question.
-    # @details Su review_group_id determina el flujo de reparto y su id permite
-    # alternar asignaturas dentro del grupo antes de aplicar los desempates finales.
+    ## @brief Conserva la asignatura ORM; review_group_id fija el grupo e id guía la alternancia.
     course: Course
-    ## @brief Estado ORM de memoria y vencimiento correspondiente a question.
-    # @details build_daily_plan exige que sea válido y que el vencimiento permita
-    # seleccionar la pregunta; su due se usa como segundo criterio de orden interno.
+    ## @brief Conserva el estado ORM de la pregunta; due ordena los empates de recuerdo.
     state: QuestionState
-    ## @brief Indica si la candidata pertenece a la fase de preguntas nuevas.
-    # @details build_daily_plan exige state.state igual a new, state.reps igual a cero
-    # y state.last_review igual a None; elegirla consume además el cupo de nuevas.
+    ## @brief Indica si la candidata entra en la fase de nuevas y consume también ese cupo.
     is_new: bool
-    ## @brief Probabilidad de recuerdo estimada, sin unidades, o None para una nueva.
-    # @details FSRS la estima entre 0 y 1 desde estabilidad y días transcurridos;
-    # un valor menor tiene prioridad. select_candidates sustituye None por 1
-    # únicamente al construir su clave de ordenación, sin cambiar este campo.
+    ## @brief Guarda la probabilidad de recuerdo estimada (0 a 1, sin unidades), o None para una nueva.
+    # @details Un valor menor tiene prioridad; select_candidates trata None como 1 al ordenar.
     retrievability: float | None
 
 
 ## @brief Selecciona repasos y después nuevas con cupos, pesos y desempates reproducibles.
-# @details Recorre candidates dos veces: primero los elementos is_new=False y
-# después is_new=True. Cada fase construye pools por review_group_id; solo los
-# grupos con candidatas restantes participan en weighted_group_at, y al vaciarse
-# un grupo se retira su flujo. Se usa el índice absolute_slot + len(selected),
-# conservando la posición global entre fases con los pesos activos en cada paso.
-# last_course recuerda por grupo la última asignatura elegida en esta llamada,
-# también al cambiar de fase. Cuando hay otra asignatura disponible, alternatives
-# excluye la anterior; si no la hay, permite reutilizarla para no bloquear el grupo.
-# Entre alternativas se minimiza la tupla (recuperabilidad, vencimiento, ID de curso,
-# ID de pregunta): None en recuerdo equivale a 1 y due ausente a datetime.max.
-# Se detiene al alcanzar budget o agotar candidatas; las nuevas requieren además
-# new_budget positivo, que se decrementa solo en su fase. Los repasos tienen
-# prioridad y pueden consumir todo el presupuesto antes de seleccionar nuevas.
-# @param candidates Secuencia recorrible de nuevo, formada por Candidate con
-# entidades y fechas UTC sin tzinfo coherentes; una nueva suele tener recuerdo None.
-# @param groups Mapa de ID de grupo a objetos con weight finito y positivo; debe
-# contener todos los review_group_id presentes en las candidatas. Esta función
-# presupone que la habilitación de los grupos ya se filtró según el tipo de plan.
-# @param budget Máximo entero no negativo de elementos de la lista devuelta,
-# incluyendo tanto repasos como nuevas; cero produce una selección vacía.
+# @details Reparte cada fase entre los grupos con candidatas restantes usando
+# weighted_group_at en absolute_slot + len(selected). Conserva la posición global
+# y la alternancia de asignaturas entre fases; retira los grupos que se vacían.
+# Los repasos pueden consumir todo budget antes de llegar a las nuevas.
+# @param candidates Colección de Candidate recorrible dos veces, con fechas UTC sin tzinfo.
+# @param groups Mapa que contiene todos los review_group_id de las candidatas y sus
+# objetos con weight finito y positivo; la habilitación debe estar filtrada previamente.
+# @param budget Máximo entero no negativo de candidatas, entre repasos y nuevas.
 # @param new_budget Máximo entero no negativo de nuevas seleccionables en esta llamada.
-# @param absolute_slot Posición inicial entera no negativa en la mezcla de grupos;
-# cada selección avanza una posición aunque cambie la fase o se vacíe un grupo.
-# @return Lista ordenada de los objetos Candidate elegidos, con longitud como máximo
-# budget y no más de new_budget nuevas, bajo el contrato de presupuestos no negativos.
+# @param absolute_slot Posición inicial entera no negativa en la mezcla de grupos.
+# @return Lista ordenada de Candidate, con hasta budget elementos y hasta new_budget
+# nuevas; budget=0 devuelve una lista vacía.
 # @exception KeyError Si falta en groups el grupo de alguna candidata que participa.
 # @exception ValueError Si un peso activo no puede convertirse a Fraction.
 # @exception ZeroDivisionError Si pesos nulos incumplen el contrato del reparto.
 # @exception TypeError Si los vencimientos comparados mezclan fechas con y sin tzinfo.
-# @note Modifica solo listas y contadores locales: no cambia candidates, groups ni
-# las entidades ORM. El presupuesto de nuevas se reduce en la variable local y la
-# lista devuelta conserva las referencias originales, sin registrar consumo real.
+# @note Devuelve las referencias originales sin modificar las entidades ni registrar consumo.
 def select_candidates(candidates, groups, budget, new_budget, absolute_slot):
-    # selected determina tanto el resultado como el avance del índice global.
     selected = []
-    # last_course conserva la alternancia por grupo durante ambas fases.
+    # Recordamos en last_course la última asignatura de cada grupo durante ambas fases.
     last_course = {}
-    # is_new delimita dos fases ordenadas: las nuevas aprovechan la capacidad restante.
     for is_new in (False, True):
-        # pools contiene listas nuevas; retirar una elegida no altera candidates.
+        # Agrupamos en pools las candidatas de esta fase por review_group_id.
         pools = {}
         for candidate in candidates:
             if candidate.is_new == is_new:
                 pools.setdefault(candidate.course.review_group_id, []).append(candidate)
         while pools and len(selected) < budget and (not is_new or new_budget > 0):
-            # group_id se recalcula con los pesos de los grupos aún disponibles.
+            # Elegimos group_id con los pesos de los grupos aún disponibles.
             group_id = weighted_group_at({key: groups[key].weight for key in pools}, absolute_slot + len(selected))
             pool = pools[group_id]
-            # pool es el grupo elegido; alternatives aplica la alternancia de asignaturas.
+            # Excluimos la última asignatura si quedan alternativas; si no, reutilizamos pool.
             alternatives = [c for c in pool if c.course.id != last_course.get(group_id)] or pool
-            # chosen resuelve la prioridad de recuerdo y los desempates dentro del grupo;
-            # datetime.max coloca los vencimientos ausentes al final si el recuerdo empata.
+            # Ordenamos por recuerdo, due, ID de curso e ID de pregunta.
+            # Tratamos el recuerdo None como 1 y due ausente como datetime.max.
             chosen = min(alternatives, key=lambda c: (
                 c.retrievability if c.retrievability is not None else 1,
                 c.state.due or datetime.max, c.course.id, c.question.id))
@@ -224,45 +168,29 @@ def select_candidates(candidates, groups, budget, new_budget, absolute_slot):
     return selected
 
 
-## @brief Construye un plan diario filtrado sin consumir ni reservar presupuesto.
-# @details Normaliza now a UTC: usa el reloj actual si falta y trata un datetime
-# sin zona como UTC. Carga cursos y grupos, comprueba que todos los filtros explícitos
-# existan y exige al menos un filtro para manual=True. Los filtros de asignatura
-# y grupo se combinan por intersección; el modo manual permite grupos deshabilitados.
-# eligible indexa los cursos admitidos. Solo considera preguntas active de tipo mcq
-# con estado asociado por JOIN, contenido válido y estado de memoria válido.
-# Descarta todo vencimiento futuro. Una candidata es nueva si su fase es new,
-# reps es cero y last_review es None; las demás necesitan due definido y vencido.
-# naive_now permite comparar con los instantes UTC sin tzinfo de la base de datos.
-# elapsed mide días fraccionarios de 86400 segundos desde last_review, acotados a
-# cero, y r usa scheduler.retrievability; para las nuevas se conserva r=None.
-# daily_usage obtiene el consumo global del día local, incluso con filtros. budget
-# y new_budget son los máximos configurados menos ese consumo, acotados a cero.
-# select_candidates recibe min(limit, budget) y arranca en day.toordinal() + reviews:
-# el ordinal local desplaza el reparto entre días y cada respuesta registrada avanza
-# su posición. La selección prioriza repasos, reparte por pesos y resuelve los empates
-# mediante alternancia de asignaturas, recuerdo, vencimiento e identificadores.
-# @param session Sesión SQLAlchemy con cursos, grupos, preguntas, estados e historial;
-# las fechas persistidas se esperan como instantes UTC sin tzinfo.
+## @brief Construye un plan diario filtrado con los cupos que aún quedan disponibles.
+# @details Admite preguntas active de tipo mcq con estado asociado, contenido y estado
+# válidos, y sin vencimiento futuro. Considera nueva una pregunta con state.state=new,
+# reps=0 y last_review=None; las demás necesitan due definido y vencido.
+# Calcula el consumo global del día local aunque haya filtros y limita la selección
+# a min(limit, budget). El reparto arranca en day.toordinal() + reviews para variar
+# entre días y avanzar con cada respuesta registrada; prioriza repasos antes que nuevas.
+# @param session Sesión SQLAlchemy con entidades e historial; espera fechas UTC sin tzinfo.
 # @param settings Configuración con user_timezone, daily_question_budget,
 # new_questions_per_day y los parámetros usados para validar contenido MCQ.
-# @param scheduler Planificador que ofrece retrievability(stability, elapsed_days),
-# una estimación de recuerdo a partir de estabilidad y tiempo transcurrido en días.
-# @param now datetime opcional de referencia; None toma datetime.now(timezone.utc),
-# una fecha sin tzinfo se interpreta como UTC y una fecha con zona se convierte a UTC.
-# @param limit Máximo entero no negativo de candidatas en este plan, por defecto 100;
-# se limita además por el presupuesto diario restante. No se valida su rango aquí.
-# @param course_slugs Colección opcional de slugs existentes; None o una colección
-# vacía no restringe asignaturas. Si group_ids también filtra, se aplican ambos criterios.
-# @param group_ids Colección opcional de ID de grupos existentes; None o una colección
-# vacía no restringe grupos. En modo automático sigue siendo necesario enabled=True.
-# @param manual Si es True, permite grupos deshabilitados y exige una colección no
-# vacía de course_slugs o group_ids; conserva los límites temporales y los cupos diarios.
-# @return Diccionario con candidates (lista ordenada de Candidate), generated_at
-# (datetime UTC con zona), local_date (date del usuario), timezone (nombre IANA),
-# reviews_today y new_answered_today (contadores del día), daily_budget_remaining
-# y new_budget_remaining (cupos previos a este plan, no negativos), y group_quotas
-# (mapa de ID de grupo a número de candidatas elegidas; omite grupos sin seleccionadas).
+# @param scheduler Planificador con retrievability(stability, elapsed_days) para estimar el recuerdo.
+# @param now datetime opcional; None usa el reloj actual, sin tzinfo se interpreta como
+# UTC y con zona se convierte a UTC.
+# @param limit Máximo entero no negativo de candidatas, por defecto 100; no se valida su rango.
+# @param course_slugs Colección opcional de slugs existentes; None o vacía no restringe
+# asignaturas. Si hay group_ids, aplica la intersección de ambos filtros.
+# @param group_ids Colección opcional de ID existentes; None o vacía no restringe grupos.
+# @param manual Permite grupos deshabilitados si es True y exige course_slugs o group_ids
+# no vacío. Si es False, exige enabled=True; ambos modos conservan vencimientos y cupos.
+# @return Diccionario con candidates ordenadas, generated_at en UTC con zona,
+# local_date y timezone del usuario, reviews_today y new_answered_today, y los cupos
+# daily_budget_remaining y new_budget_remaining previos a la selección, acotados a cero.
+# group_quotas cuenta las elegidas por ID de grupo y omite grupos sin seleccionadas.
 # @exception LookupError Si algún slug de asignatura o ID de grupo solicitado no existe.
 # @exception ValueError Si manual=True carece de filtros explícitos, la clave de zona
 # no es válida o un peso activo no se puede interpretar como Fraction.
@@ -271,17 +199,17 @@ def select_candidates(candidates, groups, budget, new_budget, absolute_slot):
 # @exception KeyError Si una referencia a grupo no corresponde a un grupo cargado.
 # @exception ZeroDivisionError Si un peso nulo incumple el contrato del reparto ponderado.
 # @exception sqlalchemy.exc.SQLAlchemyError Si falla una consulta de planificación o consumo.
-# @note No invoca schedule, no inserta ReviewLog ni confirma transacciones. Las consultas
-# pueden activar el autoflush de la sesión. Las candidatas conservan entidades ORM;
-# repetir el plan con el mismo instante y estado conserva la selección y los cupos.
+# @note Conserva las entidades ORM sin reservar cupos, insertar ReviewLog ni invocar
+# schedule. Las consultas pueden activar autoflush; el mismo instante y estado
+# reproducen la selección y los cupos.
 def build_daily_plan(session: Session, settings, scheduler, *, now=None, limit=100,
                      course_slugs=None, group_ids=None, manual=False):
-    # now queda con zona UTC; naive_now se derivará solo para las comparaciones ORM.
+    # Normalizamos now a UTC e interpretamos las fechas sin zona como UTC.
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     now = now.astimezone(timezone.utc)
-    # courses conserva el orden por ID; groups permite resolver pesos y habilitación.
+    # Cargamos las asignaturas por ID y los grupos para comprobar los filtros.
     courses = list(session.scalars(select(Course).order_by(Course.id)))
     groups = {g.id: g for g in session.scalars(select(ReviewGroup))}
     if course_slugs and set(course_slugs) - {c.slug for c in courses}:
@@ -290,14 +218,14 @@ def build_daily_plan(session: Session, settings, scheduler, *, now=None, limit=1
         raise LookupError("grupo desconocido")
     if manual and not (course_slugs or group_ids):
         raise ValueError("la selección manual exige asignaturas o grupos explícitos")
-    # eligible combina ambos filtros y la habilitación automática antes de revisar preguntas.
+    # Combinamos los filtros y la habilitación automática en eligible.
     eligible = {c.id: c for c in courses if
                 (not course_slugs or c.slug in course_slugs) and
                 (not group_ids or c.review_group_id in group_ids) and
                 (manual or groups[c.review_group_id].enabled)}
-    # naive_now representa el mismo instante UTC con el formato temporal persistido.
+    # Quitamos tzinfo en naive_now para comparar con las fechas UTC persistidas.
     naive_now = now.replace(tzinfo=None)
-    # candidates solo reúne preguntas con asignatura, contenido y estado admisibles.
+    # Reunimos las preguntas cuyo curso, contenido, estado y vencimiento permiten seleccionarlas.
     candidates = []
     for question, state in session.execute(select(Question, QuestionState).join(
         QuestionState, QuestionState.question_id == Question.id).where(Question.status == "active", Question.type == "mcq")):
@@ -307,24 +235,20 @@ def build_daily_plan(session: Session, settings, scheduler, *, now=None, limit=1
             continue
         if state.due is not None and state.due > naive_now:
             continue
-        # is_new depende de los tres indicadores iniciales; las conocidas necesitan due vencido.
         is_new = state.state == "new" and state.reps == 0 and state.last_review is None
         if not is_new and (state.due is None or state.due > naive_now):
             continue
-        # elapsed usa días de duración fija para la curva FSRS, independientes del día local
-        # usado en los cupos; r solo se calcula para las preguntas ya conocidas.
+        # Calculamos elapsed desde last_review en días de 86400 segundos, con mínimo cero.
         elapsed = max(0.0, (naive_now - state.last_review).total_seconds() / 86400) if state.last_review else 0.0
+        # Estimamos r solo para las conocidas; las nuevas conservan None.
         r = None if is_new else scheduler.retrievability(state.stability, elapsed)
         candidates.append(Candidate(question, eligible[question.course_id], state, is_new, r))
     day, reviews, new = daily_usage(session, settings, now)
-    # day es local; reviews cuenta respuestas y new cuenta primeras respuestas históricas.
-    # Los remanentes son globales y nunca negativos, aunque el consumo supere el máximo.
+    # Restamos el consumo global a ambos cupos y acotamos los remanentes a cero.
     budget = max(0, settings.daily_question_budget - reviews)
     new_budget = max(0, settings.new_questions_per_day - new)
-    # chosen respeta limit sin descontar sus elementos de los remanentes informados.
     chosen = select_candidates(candidates, groups, min(limit, budget), new_budget,
                                day.toordinal() + reviews)
-    # group_quotas resume el resultado efectivo, sin prometer cuotas fijas de grupos vacíos.
     return {"candidates": chosen, "generated_at": now, "local_date": day,
             "timezone": settings.user_timezone, "reviews_today": reviews, "new_answered_today": new,
             "daily_budget_remaining": budget, "new_budget_remaining": new_budget,

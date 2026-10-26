@@ -1,100 +1,75 @@
-# Integración Core–Mobile v1
+# Integración con Core
 
-## Fuentes inspeccionadas
+La fuente de verdad es el árbol `core-module` inspeccionado, incluido su contrato
+`docs/CORE_MOBILE_API.md`, DTO, OpenAPI efectivo y tests. No había un ZIP del Core
+en el workspace. Los cambios previos del usuario en ese módulo se han conservado.
 
-Se leyó íntegramente el plan, `CORE_MOBILE_API.md`, OpenAPI efectivo, ejemplos HTTP,
-fixtures `planning_v1.json`, servicios `planning.py`/`mobile_sync.py`, DTO móviles,
-routers de sync/planificación/reseñas/estadísticas y `FINALIZACION_CORE.md`.
-El código vigente prevalece sobre ejemplos ilustrativos. No se cambió Core.
+## Rutas utilizadas
 
-Discrepancias resueltas al integrar:
-
-- Las rutas del Core no llevan `/api`: el proxy lo elimina.
-- El Core no configura CORS y autentica OPTIONS; una IP distinta por sí sola no
-  permite conectar desde el navegador. El despliegue normal comparte origen.
-- La identidad de registro es string, mientras grupos/cursos llevan `data.id`
-  numérico. Las claves locales usan `record.entity` y `record.id`.
-- Las páginas finales incluyen ambos cursores. Para pasar de bootstrap a cambios
-  se usa `changes_cursor`; para continuar deltas, `next_cursor`.
-- `new_answered_today` cuenta la primera reseña histórica de cada pregunta en
-  ese día; `reviews_today` cuenta presentaciones, no preguntas distintas ni minutos.
-
-## Compatibilidad y autenticación
-
-`protocol_version=1`, `selection_version=weighted-finish-v1`,
-`scheduler_version=bitacora-fsrs-5-v1`, `offline_rescheduling=false`. Se valida el
-conjunto de parámetros y el formato crítico de cada página antes de escribir.
-Las revisiones y IDs numéricos deben caber en enteros seguros; la aritmética del
-reparto sí usa BigInt para índices y pesos grandes.
-
-Cabecera `X-Device-Token`. Roles review y admin permiten repaso/sync/estadísticas.
-Solo admin permite las escrituras de organización. No hay login, emisión de
-tokens, refresh ni OAuth. El token admin no se persiste ni se incluye en outbox.
-
-## Endpoints consumidos
-
-| Método y ruta Core | Uso |
+| Operación | Contrato |
 | --- | --- |
-| GET /stats/overview | prueba autenticada al conectar y snapshot canónico |
-| GET /stats/streak | racha y meta confirmadas |
-| GET /sync/bootstrap?limit=100[&cursor=...] | descarga recuperable por generación |
-| GET /sync/changes?limit=100&cursor=... | deltas hasta `has_more=false` |
-| POST /reviews | lotes exactos de 1–500 payloads originales |
-| GET /review-groups | lectura de grupos en contrato y herramientas de integración |
-| POST /review-groups | crear grupo con admin temporal |
-| PUT /review-groups/{id} | renombrar, cambiar peso y activar/desactivar |
-| DELETE /review-groups/{id}?reassign_to={id} | borrar con reasignación explícita |
-| PUT /courses/{slug}/review-group | asignar curso a grupo |
-| GET /questions/due | diagnóstico y prueba de paridad; no dependencia de las sesiones |
+| Verificar conexión | GET `/stats/overview`, autenticado; `/health` no valida el token |
+| Catálogo inicial | GET `/sync/bootstrap?limit=100[&cursor=…]` |
+| Cambios | GET `/sync/changes?limit=100&cursor=…` |
+| Reseñas | POST `/reviews`, cuerpo `{reviews:[{id,question_id,correct,elapsed_ms,reviewed_at}]}`, lotes de hasta 500 |
+| Estadísticas | GET `/stats/overview`, GET `/stats/streak` |
+| Grupos | POST `/review-groups`, PUT `/review-groups/{id}`: `{name,weight,enabled}` |
+| Eliminar grupo | DELETE `/review-groups/{id}?reassign_to={id}`; General (1) protegido |
+| Reasignar curso | PUT `/courses/{slug}/review-group`: `{group_id}` |
 
-La UI obtiene normalmente cursos y grupos de la réplica. No requiere `/health`
-para autorizar ni usa APIs del worker. La creación de cursos y preguntas sigue
-siendo responsabilidad de Core y su flujo de ingestión.
+Cada petición incluye `X-Device-Token`. Admin sustituye temporalmente esa cabecera
+para su escritura; la sincronización posterior vuelve a utilizar review. No se
+siguen redirecciones ni se registran cabeceras/cuerpos en logs HTTP. Timeout de
+petición/socket: 15 s; conexión: 10 s; cancelación de coroutines propagada.
+Si una conexión TCP reutilizada se cierra, el cliente reintenta un GET una sola
+vez. No repite automáticamente POST/PUT/DELETE administrativos. Los reintentos de
+reseñas siguen controlados por la outbox y conservan UUID/payload.
 
-Ejemplo de cuerpo exacto verificado por HTTP contra Core real aislado:
+## Validación y estados
 
-```json
-{"reviews":[{"id":"87654321-4321-8765-4321-876543218765","question_id":"12345678-1234-5678-1234-567812345678","correct":true,"elapsed_ms":6000,"reviewed_at":"2026-03-29T12:00:00.000Z"}]}
-```
+Se validan protocolo 1, scheduler `bitacora-fsrs-5-v1`, selección
+`weighted-finish-v1`, `offline_rescheduling=false`, 19 pesos FSRS, IANA timezone,
+cuotas, UUID, fechas con zona, estados de pregunta, identidad del registro y
+tombstones antes de aplicar una página. Se conserva el límite de enteros seguros
+de la PWA (`2^53−1`). Los campos desconocidos del Core se toleran; las versiones o
+estructuras requeridas incompatibles detienen la aplicación de datos.
 
-Los UUID anteriores ilustran el formato; cada ejecución genera su UUID real.
-El runner conserva y reenvía el payload efectivamente aceptado, y comprueba
-`duplicate`, estado FSRS y contadores sin duplicación. Los ejemplos originales
-del Core están en `../../core-module/docs/test-results/mobile-api-examples.json`.
+Se aceptan páginas vacías con cursor válido. `has_more=false` termina la ronda,
+no la sincronización futura. `changes_cursor` de bootstrap es obligatorio al final.
+Un cursor repetido con `has_more=true` es incompatible.
 
-## Recuperación y errores
-
-| Resultado | Tratamiento |
+| Respuesta | Acción local |
 | --- | --- |
-| applied / duplicate, ACK | retirar outbox, archivar; conciliar deltas antes de desbloquear selección |
-| unknown_question, ACK | archivar rechazo visible; no contar como repaso en Core |
-| conflict, sin ACK | conservar inmutable en needs_attention; exportación o archivo explícito |
-| 400 invalid_cursor/cursor_required, 410 cursor_obsolete | nuevo staging conservando réplica activa, respuestas y sesiones |
-| 401 / 403 | pausar automático y revisar token/permisos; conservar datos |
-| 409 scheduler_version_unavailable | pausar automático; reparar Core y reintentar expresamente |
-| 422 | conservar payload original, marcar entradas afectadas; comprobar reloj/contrato |
-| 503 / timeout / red / ACK perdido | conservar y reenviar mismos UUID con backoff |
-| versión/DTO incompatibles | detener aplicación de páginas, conservar material y ofrecer exportación |
+| `applied` / `duplicate` | Archivar ACK; bloquear pregunta hasta delta final |
+| `unknown_question` | Archivar rechazo visible; no contar como repaso confirmado |
+| `conflict` | `needs_attention`; conservar UUID/payload y evitar reenvío automático |
+| 400/410 de cursor reconocido | Reconstruir staging, máximo dos reinicios por ronda |
+| 401/403 | Pausar automatismo; permitir renovar token y reintento manual |
+| 409 `scheduler_version_unavailable` | Pausar sin modificar reseñas |
+| 422 | Volver a pending salvo índices rechazados, que pasan a atención; sin índices, todo el lote |
+| Timeout, pérdida ACK, 429, 503, 5xx | Conservar y reintentar con backoff; respetar `Retry-After` |
 
-Para 422 con índices de validación, solo las entradas identificadas requieren
-atención; las demás regresan a pending para la siguiente ronda explícita. Si el
-Core no identifica entradas, se marca todo el lote para evitar reintentos ciegos.
-No se cambia silenciosamente el UUID, el instante ni la duración.
+Los `sending` de un proceso anterior se recuperan como pending bajo el escritor
+único. Los outcomes pueden llegar desordenados, pero deben cubrir exactamente
+los UUID del lote. Una respuesta incompleta no produce ACK parcial.
 
-`legacy_before_checkpoint` indica que el Core preserva un estado heredado que no
-puede reproducirse desde esa fecha. `uuid_payload_mismatch` señala otro contenido
-para el mismo UUID. El archivo local conserva evidencia; no fuerza una aceptación
-remota ni reescribe el historial. La exportación nunca se sube automáticamente.
+## Identidad y presupuestos
 
-## Paridad y estadística
+Core v1 no publica un ID estable. Android crea un UUID lógico independiente de la
+ruta del servidor. Al cambiar URL exige declarar explícitamente si es el mismo
+Core o uno distinto. El segundo caso exige resolver la outbox anterior; sesiones
+e historial conservan su `serverId` y nunca se envían a otra instalación.
 
-Vitest importa todos los fixtures canónicos originales, sin copiar esperados.
-La prueba HTTP compara orden de UUID, cuotas y presupuestos entre `planSession`
-y `/questions/due` con fecha fija y mismo catálogo. Las opciones pueden variar;
-solo se comparan por snapshot cuando se comprueba reanudación local.
+El presupuesto combina el último `daily_usage` con reseñas locales del mismo
+servidor y día en `USER_TIMEZONE`. Cuenta preguntas nuevas únicas, conserva ACK
+provisional hasta conciliación y no suma dos veces lo confirmado en Core. Si cambia
+el día offline, el cupo es provisional y no reutiliza contadores del día anterior.
 
-El Core confirma revisiones por fecha original UTC. La PWA usa `user_timezone`
-para el día de presupuesto y no reutiliza la fecha de snapshot tras medianoche.
-Con varios dispositivos offline no puede prometer cupos ni planificación exactos.
-Racha, cobertura y preguntas distintas proceden de `/stats/*`, con su timestamp;
-los resultados de sesión son locales hasta recibir ACK y deltas.
+## Límites conservados
+
+La app no incluye FSRS, ejecución de modelos, administración completa del Core,
+flashcards, lector de libros ni recuerdo asistido. La estimación de recuerdo usa
+la curva publicada solo para ordenar. No garantiza calendarios exactos de varios
+días sin Core. Se conserva la normalización MCQ de la PWA; el `casefold` de Python
+puede diferir para caracteres Unicode excepcionales o cadenas de pura puntuación.
+Los fixtures canónicos y la selección HTTP real verifican el conjunto soportado.

@@ -25,10 +25,8 @@ router = APIRouter(tags=["reviews"])
 
 
 ## @brief Respuesta inmutable de la outbox con identidad generada por el cliente.
-# @details UUID y contenido se comparan al reintentar; correct/elapsed_ms son estrictos y reviewed_at conserva
-# el instante offline con zona explícita.
+# @details Conserva UUID, contenido y fecha original para repetir un envío offline sin aplicarlo dos veces.
 class ReviewItem(BaseModel):
-    # elapsed_ms mide una respuesta, no la sesión; reviewed_at conserva el instante offline y exige zona explícita.
     ## @brief UUID generado una sola vez por el cliente y reutilizado con idéntico contenido en cada reenvío.
     id: UUID  # UUID generado por el cliente
     ## @brief UUID estable de la pregunta contestada, incluso si después quedó suspendida.
@@ -41,8 +39,7 @@ class ReviewItem(BaseModel):
     reviewed_at: AwareDatetime
 
     ## @brief Exige una representación de fecha explícita antes de normalizarla.
-    # @details Convierte strings ISO con datetime.fromisoformat y rechaza Unix timestamps numéricos que
-    # Pydantic admitiría por defecto. AwareDatetime comprueba después la presencia de zona.
+    # @details Convierte texto ISO a datetime; AwareDatetime comprueba después la zona horaria.
     # @param cls Clase del modelo que ejecuta la validación, sin modificar su definición.
     # @param value Valor JSON original de reviewed_at, normalmente un string ISO con offset o Z.
     # @return datetime que continuará la validación de zona e intervalo.
@@ -51,7 +48,7 @@ class ReviewItem(BaseModel):
     @classmethod
     def explicit_datetime(cls, value):
         if isinstance(value, str):
-            # Pydantic también acepta Unix timestamps; el contrato exige ISO con zona.
+            # Convertimos el texto ISO antes de comprobar que incluye zona horaria.
             try:
                 return datetime.fromisoformat(value)
             except ValueError as exc:
@@ -61,8 +58,7 @@ class ReviewItem(BaseModel):
         return value
 
     ## @brief Normaliza el repaso a UTC y rechaza relojes fuera del intervalo admitido.
-    # @details La cota inferior fija 2000-01-01 y la superior admite cinco minutos futuros respecto al Core.
-    # La hora original aceptada seguirá ordenando replay y estadísticas aunque se suba tarde.
+    # @details Admite fechas desde 2000-01-01 hasta ahora más cinco minutos y las normaliza a UTC.
     # @param cls Clase del modelo que ejecuta la validación, sin modificar su definición.
     # @param value Fecha con zona ya validada por AwareDatetime.
     # @return datetime consciente de zona normalizado a UTC.
@@ -70,7 +66,7 @@ class ReviewItem(BaseModel):
     @field_validator("reviewed_at")
     @classmethod
     def valid_instant(cls, value):
-        # UTC unifica offsets equivalentes; la ventana admite cinco minutos de desfase de reloj, no futuros arbitrarios.
+        # Convertimos la fecha a UTC y comprobamos el margen de cinco minutos futuros.
         value = value.astimezone(timezone.utc)
         if value < datetime(2000, 1, 1, tzinfo=timezone.utc) or value > datetime.now(timezone.utc) + timedelta(minutes=5):
             raise ValueError("reviewed_at fuera del intervalo admitido (2000–ahora + 5 minutos)")
@@ -78,19 +74,15 @@ class ReviewItem(BaseModel):
 
 
 ## @brief Lote acotado de respuestas que se valida antes de escribir.
-# @details Exige entre 1 y 500 elementos. Un error de esquema rechaza el lote entero; los rechazos semánticos
-# válidos se resuelven después por entrada.
+# @details Exige entre 1 y 500 respuestas válidas antes de iniciar la escritura.
 class ReviewBatch(BaseModel):
-    # El lote acotado se valida completo antes de entrar al servicio, evitando escrituras parciales por errores JSON.
     ## @brief Lista de 1–500 ReviewItem que el servicio incorpora en una única transacción de escritura.
     reviews: list[ReviewItem] = Field(min_length=1, max_length=500)
 
 
 ## @brief Contrato público del resultado de una entrada de la outbox.
-# @details Permite distinguir confirmación, rechazo definitivo y conflicto conservando la identidad original
-# sin exponer detalles de SQLite.
+# @details Indica si el cliente puede retirar la respuesta o debe conservar un conflicto.
 class ReviewOutcomeDTO(BaseModel):
-    # acknowledged guía la retirada de la outbox; reason describe conflictos que requieren conservar la respuesta.
     ## @brief UUID de la entrada a la que corresponde el resultado.
     review_id: str
     ## @brief applied, duplicate, unknown_question o conflict, según el efecto semántico confirmado.
@@ -105,18 +97,15 @@ class ReviewOutcomeDTO(BaseModel):
 
 
 ## @brief Sobre de los resultados de un lote confirmado.
-# @details Conserva el orden de entrada para asociar cada outcome a su respuesta local incluso cuando hay
-# duplicados dentro del mismo lote.
+# @details Mantiene los resultados en el orden de las entradas del lote.
 class ReviewResponse(BaseModel):
     ## @brief Resultados individuales en el mismo orden que las respuestas del lote.
     outcomes: list[ReviewOutcomeDTO]
 
 
 ## @brief Resume el cierre diario por número de reseñas y actividad mínima.
-# @details Una jornada con alguna respuesta puede contar como activa sin completar goal; hoy incompleto
-# conserva la racha terminada ayer.
+# @details Separa los días que alcanzan goal de los días con alguna respuesta.
 class StreakResponse(BaseModel):
-    # streak aplica la meta goal; active_days_streak mide actividad mínima y goal_met_today indica cierre diario.
     ## @brief Días consecutivos que alcanzan goal; hoy incompleto mantiene el tramo terminado ayer.
     streak: int
     ## @brief Días consecutivos con al menos una reseña, independiente de completar la meta.
@@ -136,13 +125,12 @@ class StreakResponse(BaseModel):
 
 
 ## @brief Incorpora un lote validado y expone resultados individuales para la outbox.
-# @details apply_reviews confirma logs y memoria conjuntamente. Un fallo operativo revierte todo el lote y
-# señala reintento; una versión histórica ausente también revierte, pero exige resolver compatibilidad del
-# servidor.
-# @param body Cuerpo validado por el DTO de la ruta; sus campos determinan la operación solicitada.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param scheduler Planificador propio que aplica las reglas versionadas de FSRS.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @details Incorpora el lote y devuelve un resultado por entrada. Revierte toda la transacción si falla el
+# almacenamiento o falta una versión del planificador.
+# @param body Lote de respuestas ya validadas.
+# @param session Sesión donde se incorporan los logs y se reconstruyen sus estados.
+# @param scheduler Planificador FSRS que calcula las transiciones de memoria.
+# @param settings Umbrales FSRS utilizados al valorar cada respuesta.
 # @return ReviewResponse con outcomes en el mismo orden que el lote recibido.
 # @exception HTTPException 503 con retryable=true si el almacenamiento no permite confirmar.
 # @exception HTTPException 409 si el replay exige una versión de Scheduler no disponible.
@@ -158,7 +146,6 @@ def post_reviews(
     settings: Settings = Depends(get_settings),
 ):
     try:
-        # Un fallo de almacenamiento o versión revierte el lote completo; los rechazos por entrada vuelven en outcomes.
         outcomes = apply_reviews(
             session, [r.model_dump() for r in body.reviews], scheduler, settings
         )
@@ -173,10 +160,9 @@ def post_reviews(
 
 
 ## @brief Consulta la racha por objetivo y el contador separado de días activos.
-# @details Abre BEGIN explícito para que consumo diario y rachas se calculen sobre un mismo snapshot
-# confirmado; la agrupación usa reviewed_at y USER_TIMEZONE.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @details Fija un snapshot de lectura para contar rachas y consumo del día sobre los mismos datos.
+# @param session Sesión que fija el snapshot para consultar reseñas y rachas.
+# @param settings Zona horaria y meta diaria de reseñas.
 # @return StreakResponse con metas, contadores y referencia temporal.
 @router.get("/stats/streak", response_model=StreakResponse, dependencies=[Depends(require_role("review"))])
 def get_streak(

@@ -28,12 +28,9 @@ KNN_CANDIDATES = 20
 
 
 ## @brief Describe la decisión de deduplicación sin ejecutar el alta.
-# @details Agrupa acción, evidencia de vecino y vector para que el pipeline aplique efectos y auditoría en su
-# propia transacción.
+# @details Reúne la acción, el vecino y el vector que necesita el pipeline para guardar la decisión.
 @dataclass
 class DedupVerdict:
-    # action decide alta/arbitraje/descarte; related_question_id identifica el vecino y similarity su cercanía.
-    # embedding reutiliza el vector calculado para que aceptar una pregunta no implique otra llamada remota.
     ## @brief Resultado de bandas: accept crea material, judge solicita arbitraje y drop provoca descarte
     # auditable.
     action: str  # "accept" | "judge" | "drop"
@@ -46,13 +43,13 @@ class DedupVerdict:
 
 
 ## @brief Vectoriza un enunciado y determina si aceptarlo, arbitrarlo o descartarlo.
-# @details Si el adaptador no responde devuelve accept sin vector, dejando el reintento para más tarde. Con
-# vector disponible delega la comparación a classify_embedding sin crear preguntas por sí misma.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Solicita el vector y lo compara dentro del curso. Si embeddings devuelve None, acepta sin vector
+# para reintentarlo después.
+# @param session Sesión para buscar vecinos del curso.
 # @param text_to_check Enunciado de la pregunta candidata, enviado al servicio remoto con el prefijo de
 # documento.
 # @param course_id Identificador entero de la asignatura que delimita los datos de la operación.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @param settings Umbrales de similitud y límites de validez MCQ.
 # @param embedder Adaptador remoto de embeddings; devuelve None cuando la vectorización debe aplazarse.
 # @return DedupVerdict con acción, vecino, similitud y vector cuando existe.
 def check_duplicate(
@@ -62,7 +59,7 @@ def check_duplicate(
     settings: Settings,
     embedder: EmbeddingClient,
 ) -> DedupVerdict:
-    # La ausencia de embeddings permite aceptar contenido: la comparación se aplaza hasta recuperar el servicio.
+    # Si faltan vectores, aceptamos la pregunta y aplazamos la comparación.
     vectors = embedder.embed([text_to_check])
     if vectors is None:
         return DedupVerdict(action="accept")  # diferido: embedded_at queda NULL
@@ -71,21 +68,19 @@ def check_duplicate(
 
 
 ## @brief Clasifica un vector frente a preguntas activas válidas del mismo curso.
-# @details Filtra el curso antes de ordenar por distancia; descarta la propia pregunta, MCQ inválidas y
-# parejas exentas por reversión. El primer vecino válido fija sim=1-distancia: >drop descarta y >=judge
-# solicita arbitraje.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Recorre vecinos por distancia, omitiendo la propia pregunta, MCQ inválidas y parejas aprobadas. Usa
+# el primer vecino válido para decidir accept, judge o drop.
+# @param session Sesión que consulta vec_questions y las reversiones de dedup.
 # @param embedding Vector ya calculado con la dimensión de vec_questions.
 # @param course_id Identificador entero de la asignatura que delimita los datos de la operación.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @param settings Umbrales dedup_drop_threshold y dedup_judge_threshold, y reglas de validez MCQ.
 # @param candidate_id UUID opcional de una pregunta pendiente que se reintenta; activa exclusión propia y
 # protección de reversiones.
 # @return DedupVerdict; sin vecino elegible devuelve accept conservando el vector.
 # @note No confirma la transacción ni inserta por sí misma la pregunta candidata.
 def classify_embedding(session, embedding, course_id, settings, candidate_id=None):
 
-    # Se filtra por curso antes de ordenar vecinos para que otras asignaturas no oculten duplicados propios.
-    # candidate_id distingue un reintento de una pregunta existente y permite respetar reversiones del administrador.
+    # Buscamos vecinos del mismo curso antes de ordenar por distancia.
     rows = session.execute(
         text(
             "SELECT v.question_id, vec_distance_cosine(v.embedding, :vec) AS distance "
@@ -116,7 +111,7 @@ def classify_embedding(session, embedding, course_id, settings, candidate_id=Non
     if best is None:
         return DedupVerdict(action="accept", embedding=embedding)
     related_id, sim = best
-    # Coseno se expresa como 1-distancia: por encima de drop se descarta; desde judge se pide arbitraje.
+    # Convertimos distancia en similitud con 1 - distance y aplicamos los umbrales de dedup.
     if sim > settings.dedup_drop_threshold:
         return DedupVerdict("drop", related_id, sim, embedding)
     if sim >= settings.dedup_judge_threshold:
@@ -125,14 +120,11 @@ def classify_embedding(session, embedding, course_id, settings, candidate_id=Non
 
 
 ## @brief Inserta un vector y su referencia al UUID estable de la pregunta.
-# @details Serializa la lista como entrada de vec0. El llamador debe evitar duplicados y confirmar
-# conjuntamente el contenido y su marcador embedded_at.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Guarda embedding junto al UUID de la pregunta en vec_questions; el llamador confirma el cambio.
+# @param session Sesión donde se inserta el vector de la pregunta.
 # @param question_id UUID textual estable de la pregunta afectada.
 # @param embedding Vector numérico validado de la dimensión configurada.
-# @return None; inserción pendiente en la transacción recibida.
 def insert_question_vector(session: Session, question_id: str, embedding: list[float]) -> None:
-    # question_id enlaza el índice virtual con el UUID estable; la transacción exterior confirma ambos datos.
     session.execute(
         text("INSERT INTO vec_questions (question_id, embedding) VALUES (:qid, :vec)"),
         {"qid": question_id, "vec": str(embedding)},
@@ -140,14 +132,11 @@ def insert_question_vector(session: Session, question_id: str, embedding: list[f
 
 
 ## @brief Inserta el vector de un fragmento usando su ID como rowid.
-# @details La identidad compartida permite recuperar contexto y limpiar índices sin una tabla puente; no
-# ejecuta un upsert ni elimina un vector anterior.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Guarda embedding en vec_chunks con chunk_id como rowid.
+# @param session Sesión donde se inserta el vector del fragmento.
 # @param chunk_id ID persistido del DocumentChunk que ocupará el rowid de vec_chunks.
 # @param embedding Vector numérico del contenido del fragmento.
-# @return None; inserción pendiente en la transacción recibida.
 def insert_chunk_vector(session: Session, chunk_id: int, embedding: list[float]) -> None:
-    # El rowid de vec_chunks reutiliza el ID del fragmento para limpiar o recuperar su vector sin tabla puente.
     session.execute(
         text("INSERT INTO vec_chunks (rowid, embedding) VALUES (:cid, :vec)"),
         {"cid": chunk_id, "vec": str(embedding)},
@@ -155,11 +144,8 @@ def insert_chunk_vector(session: Session, chunk_id: int, embedding: list[float])
 
 
 ## @brief Marca el contenido como vectorizado después de insertar su vector.
-# @details Usa when si se proporcionó o el instante UTC actual de utcnow; no escribe el vector ni confirma la
-# sesión.
+# @details Asigna when a embedded_at o utiliza utcnow() si no se proporcionó una fecha.
 # @param obj Pregunta o fragmento con atributo embedded_at.
 # @param when Instante opcional que se guardará en el marcador; None usa utcnow().
-# @return None; modifica embedded_at del objeto recibido.
 def mark_embedded(obj, when: datetime | None = None) -> None:
-    # El marcador evita reintentar vectorizaciones completadas; when permite fijar una hora de referencia común.
     obj.embedded_at = when or utcnow()

@@ -20,15 +20,12 @@ from ..models import Job, utcnow
 
 
 ## @brief Recupera reservas caducadas cuando se intenta obtener trabajo nuevo.
-# @details Compara lease_expires_at con UTC actual. Los claims que agotaron job_max_attempts pasan a failed;
-# los demás vuelven a pending y pierden dueño/lease.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
-# @return None; deja cambios pendientes en la sesión.
+# @details Marca failed las reservas caducadas que agotaron job_max_attempts y devuelve las demás a pending.
+# @param session Sesión donde se actualizan los trabajos caducados.
+# @param settings Máximo de intentos permitidos al recuperar una reserva.
 # @note No crea temporizadores ni procesos de fondo; claim invoca esta recuperación.
 def requeue_expired(session: Session, settings: Settings) -> None:
-    # now es UTC sin offset como el almacenamiento histórico; attempts cuenta claims, no heartbeats.
-    # El siguiente claim recupera leases caducados y deja failed los que ya agotaron el máximo configurado.
+    # Comprobamos qué reservas han vencido y marcamos failed las que agotaron sus intentos.
     now = utcnow()
     session.execute(
         text(
@@ -49,16 +46,14 @@ def requeue_expired(session: Session, settings: Settings) -> None:
 
 
 ## @brief Reserva un trabajo pendiente de forma atómica para un worker.
-# @details Tras recuperar leases, ejecuta UPDATE con subconsulta y RETURNING: prioridad descendente y
-# antigüedad FIFO. Incrementa attempts y fija claimed_by y lease_expires_at, confirmando incluso cuando la
-# cola está vacía.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Recupera leases vencidos, reserva el primer pending por prioridad y antigüedad e incrementa
+# attempts. Confirma la reserva antes de devolver el trabajo.
+# @param session Sesión que reserva y confirma el trabajo.
 # @param worker_id Identidad textual del worker que reclama, renueva, libera o entrega el trabajo.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @param settings Duración del lease y máximo de intentos.
 # @return Job reservado o None si no hay pendientes.
 def claim(session: Session, worker_id: str, settings: Settings) -> Job | None:
-    # UPDATE con subconsulta y RETURNING elige/reserva una sola fila atómicamente entre workers concurrentes.
-    # priority mayor gana; created_at mantiene FIFO, y expires fija la nueva ventana de posesión temporal.
+    # Reservamos una fila con UPDATE RETURNING, por prioridad y antigüedad.
     requeue_expired(session, settings)
     now = utcnow()
     row = session.execute(
@@ -84,12 +79,11 @@ def claim(session: Session, worker_id: str, settings: Settings) -> Job | None:
 
 
 ## @brief Renueva el lease de un trabajo que sigue reservado por su dueño.
-# @details Comprueba existencia, status=claimed y coincidencia de worker_id. No exige que el lease anterior
-# siga vigente mientras nadie haya cambiado la reserva.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Comprueba status=claimed y coincidencia de worker_id; después confirma el nuevo vencimiento.
+# @param session Sesión para comprobar el dueño y confirmar el nuevo lease.
 # @param job_id Identificador entero del trabajo almacenado en la cola.
 # @param worker_id Identidad textual del worker que reclama, renueva, libera o entrega el trabajo.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @param settings Duración en minutos que se añade al lease.
 # @return Job con nuevo vencimiento confirmado, o None si no procede.
 def heartbeat(session: Session, job_id: int, worker_id: str, settings: Settings) -> Job | None:
     """Renueva lease solo si claimed_by coincide. None si no procede."""
@@ -102,9 +96,8 @@ def heartbeat(session: Session, job_id: int, worker_id: str, settings: Settings)
 
 
 ## @brief Devuelve voluntariamente un trabajo a la cola sin consumir un intento.
-# @details Solo actúa sobre un claim del mismo worker; pone pending, borra dueño/lease y resta uno a attempts
-# sin bajar de cero, confirmando el cambio.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Comprueba el dueño, vuelve a pending y resta un intento sin bajar de cero.
+# @param session Sesión donde se devuelve el trabajo a pending.
 # @param job_id Identificador entero del trabajo almacenado en la cola.
 # @param worker_id Identidad textual del worker que reclama, renueva, libera o entrega el trabajo.
 # @return Job liberado o None si la reserva no pertenece al worker.
@@ -114,7 +107,7 @@ def release(session: Session, job_id: int, worker_id: str) -> Job | None:
     if job is None or job.status != "claimed" or job.claimed_by != worker_id:
         return None
     job.status = "pending"
-    # La devolución voluntaria borra dueño/lease y compensa el intento consumido al reclamar el trabajo.
+    # Borramos la reserva y devolvemos el intento consumido al reclamar.
     job.claimed_by = None
     job.lease_expires_at = None
     job.attempts = max(0, job.attempts - 1)
@@ -123,9 +116,9 @@ def release(session: Session, job_id: int, worker_id: str) -> Job | None:
 
 
 ## @brief Marca un trabajo como completado después de aplicar un resultado válido.
-# @details No rechaza leases caducados ni compara el dueño anterior. Registra el worker que entregó el
-# resultado, borra error/lease y deja la confirmación al receptor que aplica sus efectos.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Marca done, guarda worker_id y borra error y lease. El llamador valida el resultado y confirma sus
+# efectos.
+# @param session Sesión donde se marca el trabajo como done junto con sus resultados.
 # @param job_id Identificador entero del trabajo almacenado en la cola.
 # @param worker_id Identidad textual del worker que reclama, renueva, libera o entrega el trabajo.
 # @return Job actualizado, o None si no existe o ya está done.
@@ -133,8 +126,7 @@ def release(session: Session, job_id: int, worker_id: str) -> Job | None:
 def accept_result(session: Session, job_id: int, worker_id: str) -> Job | None:
     """Marca done aunque el lease haya caducado; None si ya estaba done (no-op)."""
     job = session.get(Job, job_id)
-    # La validación del contenido/origen corresponde al pipeline; aquí el lease vencido no invalida el resultado.
-    # worker_id registra quién lo entregó y el commit queda a cargo de la transacción que aplicó ese resultado.
+    # Registramos el worker que entregó el resultado y dejamos el commit al pipeline.
     if job is None or job.status == "done":
         return None
     job.status = "done"

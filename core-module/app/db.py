@@ -12,14 +12,12 @@ from .config import Settings
 
 
 ## @brief Construye el motor de persistencia y registra la configuración de sus conexiones.
-# @details Crea DATA_DIR si falta y permite el uso de conexiones desde threads de HTTP. Cada conexión carga
-# sqlite-vec y configura WAL, claves foráneas y synchronous=NORMAL.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @details Crea DATA_DIR si falta y registra el hook que carga sqlite-vec y activa WAL y claves foráneas.
+# @param settings Configuración de DATA_DIR y la ruta de bitacora.db.
 # @return Motor SQLAlchemy; todavía no crea el esquema de tablas.
 # @exception OSError si no puede crearse el directorio de datos.
 def make_engine(settings: Settings) -> Engine:
-    # Cada aplicación comparte el motor; check_same_thread permite usar sus conexiones desde workers HTTP.
-    # El hook configura cada conexión nueva, no solo la primera que abre la base.
+    # Creamos el motor compartido y permitimos usar sus conexiones desde los hilos HTTP.
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     engine = create_engine(
         f"sqlite:///{settings.db_path}",
@@ -27,16 +25,14 @@ def make_engine(settings: Settings) -> Engine:
     )
 
     ## @brief Prepara una conexión física recién abierta por el pool.
-    # @details Habilita temporalmente la carga de extensiones para sqlite-vec y vuelve a deshabilitarla antes
-    # de aplicar los PRAGMA del Core.
+    # @details Carga sqlite-vec con las extensiones habilitadas y después las deshabilita. Configura WAL,
+    # foreign_keys y synchronous=NORMAL.
     # @param dbapi_conn Conexión sqlite3 nueva que el hook inicializa antes de entregarla a SQLAlchemy.
     # @param _record Registro del pool que exige la firma del evento; no se utiliza.
-    # @return None; modifica la conexión recibida.
     # @exception sqlite3.Error si falla cargar la extensión o ejecutar un PRAGMA.
     @event.listens_for(engine, "connect")
     def _on_connect(dbapi_conn: sqlite3.Connection, _record) -> None:
-        # La carga de extensiones se habilita solo para sqlite-vec; WAL permite leer mientras otro escribe.
-        # foreign_keys aplica cascadas y referencias; synchronous=NORMAL mantiene el compromiso de durabilidad elegido.
+        # Cargamos sqlite-vec antes de deshabilitar las extensiones y configurar la conexión.
         dbapi_conn.enable_load_extension(True)
         sqlite_vec.load(dbapi_conn)
         dbapi_conn.enable_load_extension(False)
@@ -48,37 +44,31 @@ def make_engine(settings: Settings) -> Engine:
 
 
 ## @brief Crea sesiones con control explícito de flush y expiración.
-# @details autoflush=False evita escrituras implícitas al consultar; los servicios deben hacer flush cuando
-# dependan de altas pendientes. expire_on_commit=False conserva resultados serializables después de confirmar.
+# @details Desactiva autoflush para escribir solo al solicitarlo y conserva los valores de las instancias
+# después de commit.
 # @param engine Motor SQLAlchemy conectado a SQLite con los hooks de conexión del Core.
 # @return Factoría sessionmaker asociada al motor recibido.
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:
-    # autoflush=False exige flush explícito antes de consultas dependientes de altas aún no confirmadas.
-    # expire_on_commit=False permite serializar resultados sin volver a consultar tras cada commit.
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
 ## @brief Reserva el escritor SQLite si todavía no existe una transacción real.
-# @details Inspecciona in_transaction de sqlite3 y ejecuta BEGIN IMMEDIATE solo cuando procede. Evita carreras
-# entre leer una condición y escribir su resultado sin anidar BEGIN.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @return None; la confirmación o rollback siguen perteneciendo al llamador.
+# @details Consulta in_transaction de sqlite3 y ejecuta BEGIN IMMEDIATE si todavía no hay una transacción
+# abierta.
+# @param session Sesión cuya conexión se reserva para escritura.
 # @exception sqlalchemy.exc.OperationalError si la base no puede reservarse para escritura.
 def begin_write(session: Session) -> None:
-    # BEGIN IMMEDIATE reserva el escritor antes de leer datos que decidirán la escritura.
-    # Se consulta la transacción real de sqlite3 para no abrir otra dentro de una ya activa.
+    # Reservamos la escritura solo si sqlite3 todavía no tiene una transacción abierta.
     if not session.connection().connection.driver_connection.in_transaction:
         session.execute(text("BEGIN IMMEDIATE"))
 
 
 ## @brief Ejecuta SQL interno con una conexión SQLAlchemy o sqlite3.
-# @details Selecciona exec_driver_sql cuando existe y usa execute para conexiones DB-API; no abre ni confirma
-# una transacción por su cuenta.
+# @details Usa exec_driver_sql con SQLAlchemy y execute con sqlite3; conserva la transacción del llamador.
 # @param conn Conexión SQLAlchemy o sqlite3 sobre la que se ejecutan las sentencias.
 # @param sql Sentencia SQL construida por el Core, no por entrada libre del cliente.
-# @return None; los efectos quedan en la conexión recibida.
 def _exec(conn, sql: str) -> None:
-    # Acepta Connection de SQLAlchemy o conexión cruda sqlite3.
+    # Elegimos el método de ejecución según el tipo de conexión.
     if hasattr(conn, "exec_driver_sql"):
         conn.exec_driver_sql(sql)
     else:
@@ -86,11 +76,9 @@ def _exec(conn, sql: str) -> None:
 
 
 ## @brief Crea los dos índices virtuales vec0 si todavía no existen.
-# @details vec_chunks utiliza rowid como identidad del chunk. vec_questions conserva el UUID como columna
-# auxiliar y usa distancia coseno. La dimensión se fija al crear cada tabla.
+# @details Crea vec_chunks con el ID del fragmento como rowid y vec_questions con UUID y distancia coseno.
 # @param conn Conexión SQLAlchemy o sqlite3 sobre la que se ejecutan las sentencias.
 # @param dim Número de componentes de cada vector; debe coincidir con el modelo remoto y las tablas vec0.
-# @return None; deja disponibles ambas tablas virtuales.
 # @note No sustituye migraciones ni cambia dimensiones de tablas existentes.
 def create_vec_tables(conn, dim: int) -> None:
     """Tablas virtuales vec0: SQL crudo, el autogenerate de Alembic no las detecta."""
@@ -100,10 +88,8 @@ def create_vec_tables(conn, dim: int) -> None:
 
 
 ## @brief Retira explícitamente los índices vectoriales de preguntas y fragmentos.
-# @details DROP TABLE IF EXISTS permite que el llamador limpie instalaciones de prueba o ejecute un downgrade
-# aunque un índice ya no exista.
+# @details Ejecuta DROP TABLE IF EXISTS para vec_questions y vec_chunks en la conexión recibida.
 # @param conn Conexión SQLAlchemy o sqlite3 sobre la que se ejecutan las sentencias.
-# @return None; elimina información vectorial en la transacción del llamador.
 # @note Operación destructiva para vectores; no modifica por sí misma las tablas del dominio.
 def drop_vec_tables(conn) -> None:
     for name in ("vec_questions", "vec_chunks"):
@@ -111,11 +97,10 @@ def drop_vec_tables(conn) -> None:
 
 
 ## @brief Inicializa un almacén nuevo con el esquema actual para pruebas y uso local.
-# @details Crea tablas ORM, vec0, General y SyncMeta. Si el feed está vacío incorpora el catálogo inicial,
-# instala su índice y los triggers de réplica y limpieza vectorial.
+# @details Crea las tablas y vec0, siembra el almacén e instala los triggers. Si el feed está vacío, incorpora
+# el catálogo inicial.
 # @param engine Motor SQLAlchemy conectado a SQLite con los hooks de conexión del Core.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
-# @return None; confirma las operaciones de inicialización.
+# @param settings Configuración que fija la dimensión de los vectores de prueba.
 # @note Las actualizaciones de producción deben usar Alembic; create_all no migra una base antigua.
 def init_db(engine: Engine, settings: Settings) -> None:
     """Atajo para tests/arranque local; producción usa `alembic upgrade head`."""
@@ -123,8 +108,7 @@ def init_db(engine: Engine, settings: Settings) -> None:
 
     Base.metadata.create_all(engine)
     with engine.begin() as conn:
-        # Las pruebas crean también tablas virtuales, grupo General y captura de cambios como las migraciones.
-        # Solo se siembra el catálogo si el feed está vacío; después los triggers capturan nuevas escrituras.
+        # Creamos los índices vectoriales y sembramos General y SyncMeta para las pruebas.
         create_vec_tables(conn, settings.embedding_dim)
         from .sync_schema_v1 import install_triggers, seed_feed, seed_store
         seed_store(conn)

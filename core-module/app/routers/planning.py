@@ -1,5 +1,5 @@
 ## @file planning.py
-# @brief API de grupos y snapshots de preguntas online basada en el mismo planificador del Core.
+# @brief Expone la administración de grupos y la selección diaria de preguntas online.
 
 """Snapshots online y administración de grupos de repaso."""
 
@@ -21,113 +21,100 @@ from ..scheduler.base import Scheduler
 from ..security import require_role
 from ..services.planning import build_daily_plan
 
-## @brief Router de planificación; cada ruta distingue permisos review/admin mediante sus dependencias.
+## @brief Agrupa las rutas de planificación con permisos review para consultar y admin para modificar.
 router = APIRouter(tags=["planning"])
 
 
-## @brief Entrada validada para crear o reemplazar un grupo.
-# @details El peso es una proporción positiva finita, el nombre contiene texto y enabled es un booleano
-# estricto.
+## @brief Valida los datos para crear o reemplazar un grupo.
 class GroupWrite(BaseModel):
-    # weight representa proporción relativa, no una cuota fija; enabled desactiva selección automática sin borrar datos.
-    ## @brief Nombre único de 1–120 caracteres, con algún carácter no vacío.
+    ## @brief Exige un nombre de 1 a 120 caracteres, con al menos uno que no sea espacio en blanco.
+    # @note La unicidad del nombre se comprueba al guardar el grupo.
     name: str = Field(min_length=1, max_length=120, pattern=r"\S")
-    ## @brief Peso relativo positivo y finito; determina proporción de turnos entre grupos.
+    ## @brief Fija un peso relativo positivo y finito para repartir turnos entre grupos.
+    # @details Representa una proporción, sin reservar una cuota fija.
     weight: float = Field(default=1, gt=0, allow_inf_nan=False, strict=True)
-    ## @brief Habilita selección automática; False mantiene disponible la selección manual explícita.
+    ## @brief Habilita la selección automática mediante un booleano estricto.
+    # @details False conserva el grupo y permite seleccionarlo expresamente en modo manual.
     enabled: StrictBool = True
 
 
-## @brief Selecciona el grupo único al que pertenecerá un curso.
-# @details Solo admite IDs enteros positivos; el handler comprueba que el grupo existe antes de confirmar la
-# referencia.
+## @brief Valida la referencia al grupo único de una asignatura.
+# @note La ruta comprueba que el grupo exista antes de confirmar la asignación.
 class GroupAssignment(BaseModel):
-    ## @brief ID positivo del grupo destino que recibirá el curso.
+    ## @brief Identifica el grupo destino mediante un entero positivo.
     group_id: int = Field(gt=0)
 
 
-## @brief Respuesta visible de una MCQ dentro de un snapshot online.
-# @details La identidad corresponde a su posición tras barajar y no debe persistirse como identidad global de
-# una opción.
+## @brief Presenta una opción de respuesta dentro de una selección online.
 class Option(BaseModel):
-    # id solo identifica una posición en este snapshot barajado; no se persiste como identidad global de respuesta.
-    ## @brief Índice textual de la opción después de barajar, estable solo en este snapshot.
+    ## @brief Identifica la posición de la opción tras barajar, como índice textual desde cero.
+    # @note Solo es válido dentro de esta selección; no identifica globalmente la respuesta.
     id: str
-    ## @brief Texto original de respuesta correcta o distractor validado.
+    ## @brief Conserva el texto de la respuesta correcta o del distractor validado.
     text: str
 
 
-## @brief Pregunta elegida con opciones y metadatos que explican su prioridad.
-# @details Incluye la solución para corregir localmente y el estado temporal FSRS de la selección; no
-# sustituye el catálogo de réplica para clientes offline.
+## @brief Reúne una pregunta seleccionada, sus opciones y su prioridad FSRS.
 class DueQuestion(BaseModel):
-    # is_new y retrievability explican la elección; correct_option_id permite corregir sin otro viaje al servidor.
-    ## @brief UUID estable de la pregunta del catálogo.
+    ## @brief Identifica la pregunta mediante su UUID estable del catálogo.
     id: str
-    ## @brief Slug de la asignatura que identifica su procedencia en la API.
+    ## @brief Identifica la asignatura de procedencia mediante su slug.
     course_slug: str
-    ## @brief Grupo actual que participa en el reparto de esta selección.
+    ## @brief Referencia el grupo actual de la asignatura usado en el reparto.
     group_id: int
-    ## @brief Discriminador del formato; el contrato actual solo sirve mcq.
+    ## @brief Fija mcq como único formato servido.
     type: Literal["mcq"] = "mcq"
-    ## @brief Enunciado que se presenta al usuario.
+    ## @brief Contiene el enunciado que se presenta al usuario.
     statement: str
-    ## @brief Una respuesta correcta y exactamente distractors_shown distractores distintos, ya barajados.
+    ## @brief Reúne una respuesta correcta y distractors_shown distractores distintos, ya barajados.
     options: list[Option]
-    ## @brief ID de la única opción correcta dentro de options.
+    ## @brief Identifica la opción correcta dentro de options para corregir localmente.
     correct_option_id: str
-    ## @brief Texto que explica la solución tras responder.
+    ## @brief Explica la solución tras responder.
     explanation: str
-    ## @brief Vencimiento FSRS con UTC explícito; None cuando la pregunta es nueva sin programación.
+    ## @brief Indica el vencimiento FSRS con zona UTC, o None si aún no está definido.
     due: datetime | None
-    ## @brief True si nunca se respondió según estado new, reps=0 y last_review ausente.
+    ## @brief Indica si state="new", reps=0 y last_review=None.
     is_new: bool
-    ## @brief Estimación R del FSRS en el instante de selección; None para preguntas nuevas.
+    ## @brief Expresa la recuperabilidad R de FSRS al seleccionar; vale None para preguntas nuevas.
     retrievability: float | None
 
 
-## @brief Snapshot del plan diario y consumo canónico al generarlo.
-# @details Los presupuestos se calculan antes de descargar, sin restar las preguntas servidas; group_quotas
-# describe solo esta selección, no una cuota permanente.
+## @brief Publica la selección del plan diario y el consumo canónico al generarla.
+# @note Descargar las preguntas no descuenta los presupuestos informados.
 class DueResponse(BaseModel):
-    # Los presupuestos restantes describen consumo confirmado del día local; group_quotas cuenta esta selección.
-    ## @brief Preguntas ordenadas por el reparto y urgencia del plan de dominio.
+    ## @brief Reúne las preguntas en el orden de reparto y urgencia del plan.
     questions: list[DueQuestion]
-    ## @brief Instante UTC usado para evaluar vencimiento y recuperabilidad.
+    ## @brief Indica el instante UTC usado para evaluar vencimiento y recuperabilidad.
     generated_at: datetime
-    ## @brief Día local del usuario al que corresponden los cupos.
+    ## @brief Indica el día local del usuario al que corresponden los cupos.
     local_date: date
-    ## @brief Zona IANA usada para convertir instantes y delimitar el día.
+    ## @brief Identifica la zona IANA que delimita el día local.
     timezone: str
-    ## @brief Número de logs aceptados en el día local.
+    ## @brief Cuenta las respuestas canónicas del día local, incluidas las repeticiones.
     reviews_today: int
-    ## @brief Preguntas cuya primera respuesta histórica cae en ese día local.
+    ## @brief Cuenta las preguntas cuya primera respuesta histórica cae en ese día local.
     new_answered_today: int
-    ## @brief Máximo diario menos reseñas confirmadas, acotado a cero.
+    ## @brief Indica max(0, daily_question_budget - reviews_today).
     daily_budget_remaining: int
-    ## @brief Límite de nuevas menos primeras respuestas del día, acotado a cero.
+    ## @brief Indica max(0, new_questions_per_day - new_answered_today).
     new_budget_remaining: int
-    ## @brief Mapa ID de grupo:cantidad elegida en este snapshot concreto.
+    ## @brief Cuenta las preguntas elegidas por ID de grupo en esta selección.
     group_quotas: dict[int, int]
 
 
-## @brief Normaliza un grupo persistido al contrato móvil público.
-# @details Añade UTC explícito a los timestamps históricos naive y conserva identidad, peso y habilitación sin
-# modificar la fila.
-# @param group Fila ReviewGroup cuya proyección pública se solicita.
-# @return GroupDTO serializable con fechas con zona.
+## @brief Convierte un grupo persistido al DTO público móvil.
+# @param group Fila ReviewGroup que se publica.
+# @return GroupDTO con created_at y updated_at marcados como UTC, sin cambiar su hora.
 def group_dto(group):
-    # Las fechas históricas de SQLite son UTC sin zona; el DTO les añade offset explícito para clientes móviles.
     return GroupDTO(id=group.id, name=group.name, weight=group.weight, enabled=group.enabled,
                     created_at=group.created_at.replace(tzinfo=timezone.utc),
                     updated_at=group.updated_at.replace(tzinfo=timezone.utc))
 
 
-## @brief Resuelve un grupo existente por su identidad estable.
-# @details Se comparte entre lecturas y operaciones de asignación para que ningún curso se vincule a un grupo
-# desconocido.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param group_id ID estable del grupo de repaso que se consulta o modifica.
+## @brief Recupera un grupo por su ID o rechaza una referencia desconocida.
+# @param session Sesión SQLAlchemy para consultar el grupo.
+# @param group_id ID del grupo buscado.
 # @return ReviewGroup encontrado.
 # @exception HTTPException 404 si el ID no existe.
 def get_group(session, group_id):
@@ -137,20 +124,17 @@ def get_group(session, group_id):
     return group
 
 
-## @brief Lista todos los grupos, incluidos los deshabilitados.
-# @details Los ordena por ID y convierte cada fila a GroupDTO; deshabilitar altera selección automática, no
-# visibilidad del catálogo.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @return Lista de GroupDTO.
+## @brief Recupera todos los grupos por ID ascendente, incluidos los deshabilitados.
+# @param session Sesión SQLAlchemy para consultar los grupos.
+# @return Lista de grupos convertidos a GroupDTO.
 @router.get("/review-groups", response_model=list[GroupDTO], dependencies=[Depends(require_role("review"))])
 def list_groups(session: Session = Depends(get_session)):
     return [group_dto(g) for g in session.scalars(select(ReviewGroup).order_by(ReviewGroup.id))]
 
 
-## @brief Obtiene la proyección pública de un único grupo.
-# @details Resuelve su existencia mediante get_group y normaliza timestamps a UTC explícito.
-# @param group_id ID estable del grupo de repaso que se consulta o modifica.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+## @brief Recupera el DTO público de un grupo.
+# @param group_id ID del grupo solicitado.
+# @param session Sesión SQLAlchemy para consultar el grupo.
 # @return GroupDTO del grupo solicitado.
 # @exception HTTPException 404 si el grupo no existe.
 @router.get("/review-groups/{group_id}", response_model=GroupDTO, dependencies=[Depends(require_role("review"))])
@@ -158,12 +142,11 @@ def read_group(group_id: int, session: Session = Depends(get_session)):
     return group_dto(get_group(session, group_id))
 
 
-## @brief Crea un grupo con nombre único y peso positivo.
-# @details La validación del DTO rechaza pesos no finitos y habilitación no booleana; la unicidad se confirma
-# también en SQLite para resolver carreras de nombres.
-# @param body Cuerpo validado por el DTO de la ruta; sus campos determinan la operación solicitada.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @return GroupDTO creado; la ruta responde 201.
+## @brief Inserta un grupo con nombre único, peso y habilitación validados.
+# @details Elimina espacios exteriores del nombre; la base de datos comprueba su unicidad.
+# @param body Nombre, peso relativo y habilitación del nuevo grupo.
+# @param session Sesión SQLAlchemy para insertar y confirmar el grupo.
+# @return GroupDTO creado con estado HTTP 201.
 # @exception HTTPException 409 si el nombre ya está ocupado.
 @router.post("/review-groups", response_model=GroupDTO, status_code=201, dependencies=[Depends(require_role("admin"))])
 def create_group(body: GroupWrite, session: Session = Depends(get_session)):
@@ -177,17 +160,17 @@ def create_group(body: GroupWrite, session: Session = Depends(get_session)):
     return group_dto(group)
 
 
-## @brief Reemplaza nombre, peso y habilitación sin cambiar identidad.
-# @details BEGIN IMMEDIATE serializa lectura y edición; un nombre repetido revierte la transacción. Las
-# preguntas y estados del grupo permanecen ligados a sus cursos.
-# @param group_id ID estable del grupo de repaso que se consulta o modifica.
-# @param body Cuerpo validado por el DTO de la ruta; sus campos determinan la operación solicitada.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+## @brief Actualiza el nombre, peso y habilitación de un grupo.
+# @details Elimina espacios exteriores del nombre y revierte los cambios si ya está ocupado.
+# @param group_id ID del grupo que se actualiza.
+# @param body Nombre, peso relativo y habilitación que reemplazan los valores actuales.
+# @param session Sesión SQLAlchemy para consultar y confirmar los cambios.
 # @return GroupDTO actualizado.
 # @exception HTTPException 404 si el grupo no existe.
 # @exception HTTPException 409 si el nuevo nombre colisiona.
 @router.put("/review-groups/{group_id}", response_model=GroupDTO, dependencies=[Depends(require_role("admin"))])
 def update_group(group_id: int, body: GroupWrite, session: Session = Depends(get_session)):
+    # Reservamos la escritura con BEGIN IMMEDIATE antes de consultar el grupo.
     session.execute(text("BEGIN IMMEDIATE"))
     group = get_group(session, group_id)
     group.name, group.weight, group.enabled = body.name.strip(), body.weight, body.enabled
@@ -199,19 +182,18 @@ def update_group(group_id: int, body: GroupWrite, session: Session = Depends(get
     return group_dto(group)
 
 
-## @brief Retira un grupo después de reasignar explícitamente sus cursos.
-# @details General id=1 permanece como destino por defecto. Si hay cursos exige reassign_to, comprueba destino
-# distinto y hace flush de las referencias antes del borrado.
-# @param group_id ID estable del grupo de repaso que se consulta o modifica.
-# @param reassign_to Grupo destino opcional al borrar otro; obligatorio si todavía tiene cursos asociados.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @return Objeto deleted y número reassigned de cursos movidos.
+## @brief Elimina un grupo y reasigna sus asignaturas al destino indicado.
+# @details General, con ID 1, se conserva como destino por defecto.
+# @param group_id ID del grupo que se elimina.
+# @param reassign_to ID del grupo destino; obligatorio si hay asignaturas asociadas.
+# @param session Sesión SQLAlchemy para reasignar las asignaturas y confirmar el borrado.
+# @return Objeto con deleted igual al ID eliminado y reassigned igual al número de asignaturas movidas.
 # @exception HTTPException 404 si el grupo o destino no existen.
 # @exception HTTPException 409 al borrar General o un grupo ocupado sin destino.
 # @exception HTTPException 422 si el destino coincide con el grupo retirado.
 @router.delete("/review-groups/{group_id}", dependencies=[Depends(require_role("admin"))])
 def delete_group(group_id: int, reassign_to: int | None = Query(None, gt=0), session: Session = Depends(get_session)):
-    # General conserva el destino por defecto; reassign_to mueve explícitamente cursos antes de retirar otro grupo.
+    # Reservamos la escritura antes de comprobar el grupo y sus asignaturas.
     session.execute(text("BEGIN IMMEDIATE"))
     group = get_group(session, group_id)
     if group_id == 1:
@@ -225,23 +207,22 @@ def delete_group(group_id: int, reassign_to: int | None = Query(None, gt=0), ses
         get_group(session, reassign_to)
         for course in courses:
             course.review_group_id = reassign_to
+        # Aplicamos las nuevas referencias con flush antes de borrar el grupo de origen.
         session.flush()
     session.delete(group)
     session.commit()
     return {"deleted": group_id, "reassigned": len(courses)}
 
 
-## @brief Vincula un curso existente a un único grupo de planificación.
-# @details Comprueba ambas identidades bajo bloqueo y confirma la nueva pertenencia; los triggers publican el
-# delta sin modificar preguntas, tags ni memoria.
-# @param slug Identificador legible e inmutable de la asignatura en API y filesystem.
-# @param body Cuerpo validado por el DTO de la ruta; sus campos determinan la operación solicitada.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @return Objeto course_slug y review_group_id confirmados.
+## @brief Asigna una asignatura existente a un grupo de planificación.
+# @param slug Slug de la asignatura que se reasigna.
+# @param body ID del grupo destino, que debe existir.
+# @param session Sesión SQLAlchemy para consultar las referencias y confirmar la asignación.
+# @return Objeto con course_slug y review_group_id confirmados.
 # @exception HTTPException 404 si el curso o grupo no existen.
 @router.put("/courses/{slug}/review-group", dependencies=[Depends(require_role("admin"))])
 def assign_group(slug: str, body: GroupAssignment, session: Session = Depends(get_session)):
-    # Cambiar el grupo altera reparto/estadísticas y genera deltas, conservando preguntas y estados FSRS del curso.
+    # Reservamos la escritura antes de comprobar la asignatura y el grupo destino.
     session.execute(text("BEGIN IMMEDIATE"))
     course = session.scalar(select(Course).where(Course.slug == slug))
     if course is None:
@@ -252,30 +233,25 @@ def assign_group(slug: str, body: GroupAssignment, session: Session = Depends(ge
     return {"course_slug": slug, "review_group_id": course.review_group_id}
 
 
-## @brief Genera un snapshot online de selección diaria y opciones MCQ barajadas.
-# @details Fija un snapshot de lectura, solicita el plan de dominio y convierte candidatos en DueQuestion.
-# Muestrea exactamente distractors_shown y conserva la identidad de la correcta mientras baraja las
-# posiciones.
-# @param course_slugs Filtro opcional de slugs; se combina con group_ids sin consumir cupo por lectura.
-# @param group_ids Filtro opcional de IDs de grupo que delimita los cursos elegibles.
-# @param limit Máximo de registros o elementos a procesar en esta llamada, sin consumir cupo por descargar.
-# @param mode auto usa grupos habilitados; manual exige filtros explícitos y admite grupos deshabilitados.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
-# @param scheduler Planificador propio que aplica las reglas versionadas de FSRS.
-# @return DueResponse con preguntas, cupos consumidos/restantes, fecha local y reparto efectivo.
+## @brief Genera la selección diaria online con opciones MCQ barajadas.
+# @details Consulta candidatas y consumo diario en la misma transacción de lectura.
+# @param course_slugs Hasta 100 slugs opcionales; el filtro se combina con group_ids.
+# @param group_ids Hasta 100 IDs de grupo opcionales para delimitar las asignaturas elegibles.
+# @param limit Máximo de preguntas devueltas, entre 1 y 500; por defecto, 100.
+# @param mode auto usa grupos habilitados; manual exige algún filtro explícito y admite deshabilitados.
+# @param session Sesión SQLAlchemy para consultar las candidatas y el consumo diario.
+# @param settings Límites diarios, zona horaria y cantidad de distractores que se muestran.
+# @param scheduler Planificador FSRS que calcula la recuperabilidad de las candidatas conocidas.
+# @return DueResponse con preguntas, consumo, cupos restantes, fecha local y reparto por grupo.
 # @exception HTTPException 404 si los filtros mencionan cursos o grupos desconocidos.
 # @exception HTTPException 422 si la selección manual no tiene filtros explícitos.
-# @note No consume presupuesto al descargar. Los IDs de opciones solo identifican posiciones dentro de este
-# snapshot.
+# @note Descargar la selección no consume presupuesto.
 @router.get("/questions/due", response_model=DueResponse, dependencies=[Depends(require_role("review"))])
 def due_questions(course_slugs: list[str] | None = Query(None, max_length=100),
                   group_ids: list[int] | None = Query(None, max_length=100),
                   limit: int = Query(100, ge=1, le=500), mode: Literal["auto", "manual"] = "auto",
                   session: Session = Depends(get_session), settings: Settings = Depends(get_settings),
                   scheduler: Scheduler = Depends(get_scheduler)):
-    # course_slugs/group_ids filtran el catálogo; manual exige selección explícita y admite grupos deshabilitados.
-    # El snapshot de lectura alinea candidatos y consumo diario, sin gastar cupo por servir o descargar el plan.
     session.execute(text("BEGIN"))
     try:
         plan = build_daily_plan(session, settings, scheduler, limit=limit,
@@ -288,7 +264,7 @@ def due_questions(course_slugs: list[str] | None = Query(None, max_length=100),
     for candidate in plan.pop("candidates"):
         payload = candidate.question.payload
         options = [(payload["answer"], True)] + [(s, False) for s in random.sample(payload["distractors"], settings.distractors_shown)]
-        # Cada par conserva texto/es_correcta durante el barajado; correct_id se calcula sobre las posiciones finales.
+        # Barajamos las opciones conservando la marca de la correcta.
         random.shuffle(options)
         correct_id = next(str(i) for i, (_, correct) in enumerate(options) if correct)
         questions.append(DueQuestion(id=candidate.question.id, course_slug=candidate.course.slug,

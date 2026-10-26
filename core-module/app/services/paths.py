@@ -8,32 +8,28 @@ from pathlib import Path, PurePosixPath
 
 
 ## @brief Representa una ruta o identificador de almacenamiento rechazado.
-# @details Hereda de ValueError y el handler global del Core lo traduce a HTTP 422 para corregir la entrada.
+# @details El handler global del Core lo convierte en HTTP 422.
 class UnsafePathError(ValueError):
     pass
 
 
 ## @brief Comprueba que un slug puede usarse como único componente de carpeta.
-# @details Admite letras Unicode, dígitos, guion y guion bajo hasta 80 caracteres; rechaza guion inicial,
-# separadores y tipos no textuales.
+# @details Admite letras Unicode, dígitos, guion y guion bajo, hasta 80 caracteres y sin guion inicial.
 # @param value Slug sin rutas ni componentes adicionales recibido de la API o del filesystem.
 # @return El mismo slug cuando es válido.
 # @exception UnsafePathError si el valor no cumple el formato permitido.
 def validate_slug(value: str) -> str:
-    # El slug forma un único componente de carpeta: admite Unicode sin separadores ni guion inicial.
     if not isinstance(value, str) or not re.fullmatch(r"[\w-]{1,80}", value, flags=re.UNICODE) or value.startswith("-"):
         raise UnsafePathError("slug inválido: usa letras, números, guion o guion bajo")
     return value
 
 
 ## @brief Valida una ruta relativa en formato POSIX sin componentes ambiguos.
-# @details Excluye absolutos, drives con dos puntos, barras inversas, caracteres de control y componentes
-# vacíos, punto o doble punto. No normaliza una ruta inválida para hacerla aceptable.
+# @details Rechaza rutas absolutas, drives, barras inversas, controles y componentes vacíos, `.` o `..`.
 # @param value Ruta textual de hasta 512 caracteres relativa al directorio que la contiene.
 # @return Cadena relativa original validada.
 # @exception UnsafePathError si el formato o longitud no son admisibles.
 def validate_relative(value: str) -> str:
-    # El formato POSIX se conserva al mover DATA_DIR; se rechazan drives, traversal y componentes ambiguos.
     if (not isinstance(value, str) or not value or len(value) > 512 or "\\" in value
             or ":" in value or any(ord(c) < 32 for c in value)
             or PurePosixPath(value).is_absolute() or any(p in ("", ".", "..") for p in value.split("/"))):
@@ -42,16 +38,14 @@ def validate_relative(value: str) -> str:
 
 
 ## @brief Resuelve un destino confinado al DATA_DIR real de esta instancia.
-# @details root es la raíz resuelta, lexical conserva los componentes para detectar symlinks y target es el
-# destino final. Revisa pertenencia antes y después de resolve y rechaza symlinks internos aunque apunten
-# dentro del almacén.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @details Resuelve DATA_DIR, rechaza symlinks internos y comprueba que el destino permanece bajo la raíz
+# antes y después de resolve.
+# @param settings Configuración que aporta la raíz DATA_DIR.
 # @param parts Componentes de ruta internos que se unen bajo DATA_DIR.
 # @return Path absoluto validado, sin crear el archivo ni sus carpetas.
 # @exception UnsafePathError si el destino escapa de DATA_DIR o contiene symlinks internos.
 def data_path(settings, *parts) -> Path:
-    # root fija el DATA_DIR real; lexical permite inspeccionar symlinks antes de resolver el destino target.
-    # Se verifica pertenencia antes y después de resolve para impedir que un componente escape del almacén.
+    # Resolvemos root y recorremos los componentes de lexical para rechazar symlinks internos.
     root = settings.data_dir.resolve()
     lexical = root.joinpath(*parts)
     if not lexical.is_relative_to(root):
@@ -68,15 +62,14 @@ def data_path(settings, *parts) -> Path:
 
 
 ## @brief Resuelve una ruta limitada a la carpeta de una asignatura concreta.
-# @details Valida slug y relative antes de usar data_path; además del confinamiento global comprueba que el
-# destino pertenece a DATA_DIR/courses/slug.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @details Valida slug y relative y comprueba que el destino pertenece a DATA_DIR/courses/slug.
+# @param settings Configuración que aporta DATA_DIR para localizar la carpeta del curso.
 # @param slug Identificador legible e inmutable de la asignatura en API y filesystem.
 # @param relative Ruta POSIX opcional relativa al curso; vacía devuelve la carpeta raíz del curso.
 # @return Path absoluto dentro del curso solicitado.
 # @exception UnsafePathError si el identificador, la ruta o su confinamiento no son válidos.
 def course_path(settings, slug, relative="") -> Path:
-    # Además del límite global de DATA_DIR, target debe pertenecer a la carpeta de esta asignatura concreta.
+    # Comprobamos que target pertenece a la carpeta del curso, además de estar dentro de DATA_DIR.
     validate_slug(slug)
     if relative:
         validate_relative(relative)

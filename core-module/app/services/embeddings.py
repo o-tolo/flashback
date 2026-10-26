@@ -22,18 +22,13 @@ QUERY_PREFIX = "Query: "
 
 
 ## @brief Cliente de embeddings sin inferencia local.
-# @details Valida la frontera remota antes de entregar vectores a vec0 y expresa fallos recuperables como None
-# para permitir reintentos explícitos.
+# @details Solicita vectores por HTTP y devuelve None si el servicio falla o responde con datos inválidos.
 class EmbeddingClient:
     ## @brief Conserva la dirección, modelo, timeout y dimensión del servicio remoto.
-    # @details Normaliza la barra final de base_url y no abre conexiones ni carga modelos durante la
-    # construcción del objeto.
-    # @param self Instancia cuyos servicios o atributos se consultan en esta operación.
-    # @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o
-    # repaso.
-    # @return None; inicializa el adaptador.
+    # @details Guarda URL, modelo, timeout y dimensión a partir de settings.
+    # @param self Instancia de EmbeddingClient.
+    # @param settings Configuración de los límites y servicios que utiliza esta operación.
     def __init__(self, settings: Settings):
-        # base_url/model eligen el servicio remoto; timeout se mide en segundos y dim debe coincidir con vec0.
         ## @brief URL normalizada del servicio remoto; embed añade /api/embed para cada lote.
         self.base_url = settings.embedding_base_url.rstrip("/")
         ## @brief Identificador del modelo remoto que debe producir vectores compatibles con los persistidos.
@@ -44,9 +39,9 @@ class EmbeddingClient:
         self.dim = settings.embedding_dim
 
     ## @brief Solicita un vector por texto con el contrato HTTP de /api/embed.
-    # @details Añade prefix a cada entrada, comprueba HTTP y valida cantidad, dimensión, tipos numéricos
-    # finitos y vector no nulo. Una entrada vacía devuelve [] sin red; fallos de red o formato devuelven None.
-    # @param self Instancia cuyos servicios o atributos se consultan en esta operación.
+    # @details Añade prefix a cada texto y envía el lote a /api/embed. Valida cantidad, dimensión y
+    # componentes finitos; el vector nulo se rechaza para comparar por coseno.
+    # @param self Instancia de EmbeddingClient.
     # @param texts Textos que deben vectorizarse en una única petición remota.
     # @param prefix Prefijo semántico del modelo: DOCUMENT_PREFIX para pasajes y dedup, QUERY_PREFIX para
     # consultas.
@@ -64,8 +59,7 @@ class EmbeddingClient:
             )
             resp.raise_for_status()
             vectors = resp.json()["embeddings"]
-            # Se exige un vector por texto y dimensión exacta; NaN, infinitos y vector nulo no sirven para coseno.
-            # Cualquier respuesta inválida mantiene el contenido pendiente en vez de insertar un índice inconsistente.
+            # Comprobamos la cantidad y dimensión de los vectores antes de devolverlos.
             if not isinstance(vectors, list) or len(vectors) != len(texts):
                 return None
             for vector in vectors:

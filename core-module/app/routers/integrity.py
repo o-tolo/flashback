@@ -21,9 +21,9 @@ router = APIRouter(prefix="/admin/integrity", tags=["integrity"],
 
 
 ## @brief Lista preguntas que necesitan estado de memoria y todavía no lo tienen.
-# @details Incluye activas o preguntas con historial y expone has_history para distinguir reparaciones desde
-# logs de un estado inicial nuevo; no modifica material al diagnosticar.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Consulta las preguntas sin estado y añade has_history para distinguir las que tienen reseñas
+# guardadas.
+# @param session Sesión para consultar preguntas sin estado y sus logs.
 # @return Objeto con missing_count y questions[{id,status,has_history}].
 @router.get("/question-states")
 def question_states(session: Session = Depends(get_session)):
@@ -37,10 +37,10 @@ def question_states(session: Session = Depends(get_session)):
 
 
 ## @brief Crea los estados ausentes de forma serializada y conservadora.
-# @details BEGIN IMMEDIATE protege diagnóstico y reparación; el replay recupera memoria histórica sin
-# sobrescribir estados existentes. Confirma y vuelve a calcular el número de ausentes.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param scheduler Planificador propio que aplica las reglas versionadas de FSRS.
+# @details Reserva la escritura, reconstruye los estados ausentes y confirma los cambios antes de contar los
+# que faltan.
+# @param session Sesión que reserva y confirma la reparación de estados.
+# @param scheduler Planificador FSRS que calcula las transiciones de memoria.
 # @return Objeto repaired y missing_count después de confirmar.
 # @exception ReplayVersionError si falta un evaluador histórico compatible.
 @router.post("/question-states/repair")
@@ -53,13 +53,11 @@ def repair_states(session: Session = Depends(get_session), scheduler: Scheduler 
 
 
 ## @brief Informa de proyecciones de preguntas que no reflejan el contenido confirmado.
-# @details Consulta Document.projection_dirty y devuelve el diagnóstico persistido de disco sin escanear
-# fuentes ni solicitar generación.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Consulta projection_dirty y projection_error en Document para localizar archivos pendientes.
+# @param session Sesión para consultar documentos con projection_dirty.
 # @return Objeto pending_count y documents[{id,relative_path,error}].
 @router.get("/projections")
 def projections(session: Session = Depends(get_session)):
-    # dirty identifica archivos que no reflejan SQLite; projection_error conserva la causa para diagnóstico manual.
     pending = session.scalars(select(Document).where(Document.projection_dirty.is_(True))).all()
     return {"pending_count": len(pending), "documents": [
         {"id": doc.id, "relative_path": doc.relative_path, "error": doc.projection_error}
@@ -68,43 +66,38 @@ def projections(session: Session = Depends(get_session)):
 
 
 ## @brief Reintenta publicar los archivos de preguntas que siguen pendientes.
-# @details Recupera bind y cierra la sesión de la petición antes de abrir sesiones independientes de
-# reparación. Solo utiliza contenido ya confirmado en SQLite.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @details Cierra la sesión de lectura y publica desde sesiones nuevas el contenido ya confirmado en SQLite.
+# @param session Sesión de lectura que se cierra antes de publicar los archivos.
+# @param settings DATA_DIR donde se publican los archivos de preguntas.
 # @return Contadores projected y failed de la reparación.
 # @note No repite trabajos del worker ni importa cambios manuales de Markdown.
 @router.post("/projections/repair")
 def repair_files(session: Session = Depends(get_session), settings: Settings = Depends(get_settings)):
     """Reintenta únicamente proyecciones confirmadas que siguen pendientes."""
     bind = session.get_bind()
-    # La reparación abre sus propias sesiones sobre bind; cerrar esta libera cualquier snapshot de lectura anterior.
+    # Cerramos la sesión de lectura antes de abrir las sesiones de reparación.
     session.close()
     return repair_projections(bind, settings)
 
 
 ## @brief Diagnostica resúmenes y scratchpads pendientes de publicación.
-# @details Lee generated_artifacts dirty con su tipo, ruta relativa y último error; el contenido confirmado
-# permanece disponible aunque el filesystem falle.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
+# @details Consulta los resúmenes y scratchpads pendientes con su ruta y último error de escritura.
+# @param session Sesión para consultar resúmenes y scratchpads pendientes.
 # @return Objeto pending_count y artifacts[{id,kind,relative_path,error}].
 @router.get("/artifacts")
 def artifacts(session: Session = Depends(get_session)):
-    # El diagnóstico de resúmenes/scratchpad usa el contenido confirmado de la BD, sin volver a ejecutar inferencia.
     rows = session.scalars(select(GeneratedArtifact).where(GeneratedArtifact.projection_dirty.is_(True))).all()
     return {"pending_count": len(rows), "artifacts": [{"id": a.id, "kind": a.kind,
             "relative_path": a.relative_path, "error": a.projection_error} for a in rows]}
 
 
 ## @brief Reintenta proyecciones pendientes de artefactos confirmados.
-# @details Cierra la sesión de lectura y delega cada publicación a su sesión de reparación con bloqueo de
-# escritura. Mantiene versión del contenido y diagnóstico ante nuevos fallos.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
+# @details Publica los artefactos dirty en sesiones independientes y conserva los fallos para reintentarlos.
+# @param session Sesión de lectura que se cierra antes de reparar artefactos.
+# @param settings DATA_DIR donde se publican resúmenes y scratchpads.
 # @return Contadores projected y failed por publicación intentada.
 @router.post("/artifacts/repair")
 def repair_generated(session: Session = Depends(get_session), settings: Settings = Depends(get_settings)):
-    # Reintentar la publicación de artefactos no duplica jobs ni modifica la revisión del contenido ya aceptado.
     from ..services.artifacts import repair_artifacts
     bind = session.get_bind()
     session.close()

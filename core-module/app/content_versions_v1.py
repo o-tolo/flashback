@@ -8,13 +8,11 @@ import json
 
 
 ## @brief Calcula una huella estable del contenido completo de una pregunta.
-# @details Ordena claves y elimina espacios de JSON antes de SHA-256. La huella deja de coincidir si cambia
-# cualquier campo; no depende del orden original de claves.
-# @param payload Contenido JSON de la pregunta o entidad que se procesa, sin modificar el objeto original.
+# @details Serializa el payload con claves ordenadas y sin espacios antes de calcular SHA-256.
+# @param payload Contenido JSON completo de la pregunta que se quiere identificar.
 # @return Cadena hexadecimal SHA-256 de 64 caracteres.
 # @exception TypeError si el payload no puede serializarse como JSON.
 # @note Esta representación también la usan migraciones históricas; cambiarla requiere otra versión.
 def payload_hash(payload):
-    # JSON canónico ignora el orden de claves; el hash ancla una reversión a ese contenido exacto.
-    # Esta representación versionada también la usan migraciones y debe conservarse para datos antiguos.
+    # Ordenamos las claves de JSON para comparar el contenido aunque cambie su orden de entrada.
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()

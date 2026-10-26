@@ -22,11 +22,9 @@ router = APIRouter(prefix="/admin/judge-decisions", tags=["judges"],
 
 
 ## @brief Explica tanto la reversión registrada como el estado final de la pregunta.
-# @details already_reverted permite reconocer reenvíos; reactivated y blocked_reason separan anular un juicio
-# de volver a publicar la pregunta.
+# @details Distingue una reversión ya registrada de una reactivación efectiva mediante already_reverted,
+# reactivated y blocked_reason.
 class RevertResponse(BaseModel):
-    # reactivated informa del cambio efectivo; blocked_reason explica por qué revertir no basta para reactivar.
-    # already_reverted distingue reenvíos inocuos mientras reverted mantiene el registro de auditoría.
     ## @brief ID de la decisión examinada.
     id: int
     ## @brief UUID de la pregunta a la que se aplica la reversión.
@@ -45,12 +43,12 @@ class RevertResponse(BaseModel):
 
 
 ## @brief Revierte una decisión preservando auditoría e historial de repaso.
-# @details BEGIN IMMEDIATE mantiene coherentes juicio, pregunta y reparación de estado. Una fuente no vigente
-# u otra decisión pueden impedir reactivar aunque se registre la reversión.
+# @details Reserva la escritura, revierte la decisión y confirma la pregunta y su estado. Si falla la
+# validación, revierte los cambios.
 # @param decision_id ID de la decisión de juez cuya reversión se solicita.
-# @param session Sesión SQLAlchemy de la operación; mantiene lecturas y cambios dentro de su transacción.
-# @param settings Configuración de esta instancia: almacenamiento, límites y política de generación o repaso.
-# @param scheduler Planificador propio que aplica las reglas versionadas de FSRS.
+# @param session Sesión que reserva y confirma la reversión.
+# @param settings Reglas MCQ y rutas de proyección usadas al reactivar.
+# @param scheduler Planificador que reconstruye el estado si la pregunta carece de él.
 # @return RevertResponse con resultado efectivo y posible blocked_reason.
 # @exception HTTPException 404 si no existe la decisión.
 # @exception HTTPException 409 si la validación de reactivación no puede satisfacerse.

@@ -15,42 +15,35 @@ from .services.paths import UnsafePathError
 
 
 ## @brief Compone una instancia del Core sin migrar ni escanear su almacenamiento.
-# @details Usa Settings recibido o su caché de proceso, crea motor y factoría de sesiones, registra
-# adaptadores remotos/FSRS y monta los routers. Los recursos se exponen en app.state para las dependencias
-# HTTP.
+# @details Configura el motor, las sesiones, embeddings y FSRS en app.state. Registra el middleware, las rutas
+# y los handlers de error.
 # @param settings Configuración opcional de esta instancia; None usa get_settings().
 # @return Aplicación FastAPI lista para servir una base previamente migrada.
 # @note El arranque no confirma generación, reescanea Markdown ni ejecuta inferencia local.
 def create_app(settings: Settings | None = None) -> FastAPI:
-    # La factoría encapsula configuración, motor y servicios por instancia, incluidos los dobles de pruebas.
-    # No migra la base ni escanea archivos al arrancar; esas operaciones siguen siendo explícitas.
+    # Inicializamos la configuración y el motor de esta aplicación.
     settings = settings or get_settings()
     engine = make_engine(settings)
 
     app = FastAPI(title="Bitácora Core")
     ## @brief Traduce el rechazo de una ruta de almacenamiento a validación HTTP.
-    # @details Conserva el motivo de UnsafePathError para que el cliente corrija slug o ruta; no aplica la
-    # operación que intentaba acceder al destino.
+    # @details Incluye el motivo de UnsafePathError en detail para corregir la ruta o el slug.
     # @param _request Petición que originó el error; el handler no utiliza su contenido.
     # @param exc UnsafePathError capturado por FastAPI.
     # @return JSONResponse HTTP 422 con detail textual.
     @app.exception_handler(UnsafePathError)
     def unsafe_path(_request, exc):
-        # Las rutas rechazadas por confinamiento son errores de entrada y se exponen como validación HTTP.
         return JSONResponse(status_code=422, content={"detail": str(exc)})
     ## @brief Presenta un fallo de disco como indisponibilidad temporal.
-    # @details Devuelve un código estable y retryable=true sin exponer rutas ni texto interno de OSError al
-    # cliente.
+    # @details Devuelve code=filesystem_unavailable y retryable=true sin exponer el texto interno de OSError.
     # @param _request Petición que originó el error; el handler no utiliza su contenido.
     # @param _exc OSError capturado; su texto no forma parte de la respuesta pública.
     # @return JSONResponse HTTP 503 con code=filesystem_unavailable.
     @app.exception_handler(OSError)
     def filesystem_unavailable(_request, _exc):
-        # Un fallo del filesystem se presenta como temporal sin revelar detalles internos de la excepción.
         return JSONResponse(status_code=503, content={"detail": {"code": "filesystem_unavailable", "retryable": True}})
     ## @brief Configuración compartida por esta instancia; las dependencias HTTP la recuperan sin releer el entorno.
     app.state.settings = settings
-    # app.state mantiene recursos compartidos; get_session crea sesiones separadas sobre este mismo motor.
     ## @brief Motor SQLite común; sus conexiones físicas aplican WAL, foreign_keys y carga de sqlite-vec.
     app.state.engine = engine
     ## @brief Factoría de sesiones aisladas por petición, con flush explícito y valores conservados tras commit.
@@ -72,20 +65,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(operations.router)
 
     ## @brief Indica que la aplicación responde a peticiones HTTP.
-    # @details Es la única ruta pública del middleware y no consulta la base ni verifica disponibilidad del
-    # worker o embeddings.
+    # @details Responde sin autenticación ni consultas a SQLite, al worker o a embeddings.
     # @return Diccionario con status=ok.
     @app.get("/health")
     def health():
         return {"status": "ok"}
 
     ## @brief Genera y cachea un OpenAPI que declara la autenticación real.
-    # @details Añade DeviceToken en X-Device-Token, seguridad global, respuestas 401/403 y la excepción
-    # pública de health. Las llamadas posteriores devuelven app.openapi_schema sin regenerarlo.
+    # @details Añade DeviceToken, las respuestas 401/403 y la excepción de /health. Guarda el esquema para
+    # reutilizarlo en las siguientes consultas.
     # @return Diccionario del esquema OpenAPI efectivo.
     def authenticated_openapi():
-        # La autenticación vive en middleware: se declara aquí para que OpenAPI describa el contrato efectivo.
-        # La caché evita regenerar el esquema; health anula expresamente la seguridad global.
+        # Añadimos la autenticación al esquema y dejamos /health como ruta pública.
         if app.openapi_schema is None:
             schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
             schema.setdefault("components", {}).setdefault("securitySchemes", {})["DeviceToken"] = {
