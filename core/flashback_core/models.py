@@ -146,7 +146,7 @@ NOTES_SUBDIR = "input/apuntes"
 # fragmentos.
 # @note Document.chunker_version usa esta constante como default Python; su server_default histórico
 # sigue en 1.
-CHUNKER_VERSION = 2
+CHUNKER_VERSION = 3
 
 
 ## @brief Conserva la procedencia y el estado de un material del curso.
@@ -196,6 +196,13 @@ class Document(TimestampMixin, Base):
     # Una versión distinta de la vigente obliga a recalcular los fragmentos aunque coincida
     # content_hash.
     chunker_version: Mapped[int] = mapped_column(Integer, default=CHUNKER_VERSION, server_default="1")
+    ## @brief Título del Apunte (cabecera YAML `title`); vacío si no consta.
+    title: Mapped[str] = mapped_column(String, default="", server_default="")
+    ## @brief Build que generó el Apunte (H6); nulo si lo subió el usuario. Sin FK hasta que exista note_builds.
+    build_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ## @brief Resultado global del lint (ok, warn, error) y su informe por sección.
+    lint_status: Mapped[str] = mapped_column(String, default="ok", server_default="ok")
+    lint_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     ## @brief Expone el curso propietario mediante la clave foránea course_id.
     course: Mapped[Course] = relationship()
@@ -249,6 +256,15 @@ class DocumentChunk(TimestampMixin, Base):
     # @details NULL identifica un fragmento vigente; la retirada permite invalidar trabajos y
     # suspender preguntas asociadas.
     retired_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ## @brief Ruta del encabezado padre; para un fragmento fusionado de hojas hermanas, su propia ruta.
+    parent_path: Mapped[str] = mapped_column(String, default="", server_default="")
+    ## @brief Parte y total de partes cuando una sección mayor que CHUNK_MAX_TOKENS se subdivide.
+    part: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    parts: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    ## @brief Fragmento nuevo que lo sustituye tras una edición (reconciliación por solapamiento).
+    superseded_by: Mapped[int | None] = mapped_column(ForeignKey("document_chunks.id", ondelete="SET NULL"), nullable=True)
+    ## @brief active, superseded o missing (sin sustituto; sus preguntas quedan suspendidas).
+    status: Mapped[str] = mapped_column(String, default="active", server_default="active")
 
     ## @brief Expone el documento de origen mediante la clave foránea document_id.
     # @details Es la inversa de Document.chunks, cuya colección controla el borrado de huérfanos.
@@ -256,9 +272,9 @@ class DocumentChunk(TimestampMixin, Base):
 
 
 ## @brief Enumera los estados editoriales de una pregunta.
-# @details active permite el repaso; suspended lo excluye; stale marca contenido desactualizado.
+# @details active permite el repaso; suspended y retired lo excluyen.
 # Question.status usa este vocabulario sin un Enum SQL; CARD_STATES describe el aprendizaje.
-QUESTION_STATUSES = ("active", "suspended", "stale")
+QUESTION_STATUSES = ("pending_verification", "active", "flagged", "suspended", "retired")
 
 
 ## @brief Conserva una pregunta, su contenido y su procedencia editorial.
@@ -315,6 +331,12 @@ class Question(TimestampMixin, Base):
         ForeignKey("generation_runs.id", ondelete="SET NULL"), nullable=True)
     ## @brief generated (producida por el pipeline) o imported (banco externo).
     origin: Mapped[str] = mapped_column(String, default="generated", server_default="generated")
+    ## @brief Versión del contenido; sube cuando una marca del usuario provoca una corrección (N28).
+    payload_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    ## @brief Pregunta que esta sustituye cuando la corrección cambió la respuesta correcta (FSRS desde cero).
+    replaces_id: Mapped[str | None] = mapped_column(ForeignKey("questions.id", ondelete="SET NULL"), nullable=True)
+    ## @brief Marcas del usuario rechazadas por el revisor; una segunda marca tras un rechazo retira la pregunta.
+    flag_rejections: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     ## @brief Expone el estado de aprendizaje de la pregunta mediante el ORM.
     # @details Es la inversa escalar de QuestionState.question; la clave primaria compartida limita
@@ -476,23 +498,23 @@ class SyncChange(Base):
 
 
 ## @brief Enumera los contratos de trabajo reconocidos por el núcleo.
-# @details generate_questions genera preguntas; judge_qa y judge_dedup auditan calidad y duplicidad;
-# summarize_document crea resúmenes y update_scratchpad actualiza el cuaderno.
+# @details generate_questions genera preguntas; verify_questions las verifica; fix_question corrige las
+# rechazadas; journal_compact compacta el diario de la asignatura.
 # Job.type usa estos nombres sin un Enum SQL.
 JOB_TYPES = (
     "generate_questions",
+    "verify_questions",
+    "fix_question",
     "journal_compact",
-    "judge_qa",
-    "judge_dedup",
 )
 ## @brief Perfiles del Worker (N8): cada trabajo se atiende con uno.
 JOB_PROFILES = ("generate", "build", "verify")
 ## @brief Perfil que atiende cada tipo de trabajo.
 JOB_TYPE_PROFILE = {
     "generate_questions": "generate",
+    "verify_questions": "verify",
+    "fix_question": "generate",
     "journal_compact": "build",
-    "judge_qa": "verify",
-    "judge_dedup": "verify",
 }
 ## @brief Enumera los estados operativos de la cola.
 # @details pending espera reclamación; claimed mantiene una reserva; done registra aceptación;
@@ -570,65 +592,31 @@ class Job(TimestampMixin, Base):
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     ## @brief Último progreso notificado por el heartbeat: fase, tokens generados y tokens/s.
     progress: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    ## @brief Trabajo del que nace este (cadena generación → verificación → corrección).
+    parent_job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
 
 
-## @brief Conserva una decisión reversible de calidad o duplicidad.
-# @details Guarda veredicto, explicación, preguntas y trabajo de origen opcional.
-# El estado editorial previo y las huellas de contenido permiten revisar o revertir sus efectos.
-class JudgeDecision(TimestampMixin, Base):
-    ## @brief Asigna el nombre SQL de la tabla de decisiones del juez.
-    __tablename__ = "judge_decisions"
+## @brief Decisión auditable del revisor (sustituye a judge_decisions).
+# @details target_kind: question, note_section o flag. verdict: ok | bad (user_right solo en marcas).
+class Verification(Base):
+    __tablename__ = "verifications"
 
-    ## @brief Identifica la decisión con una clave primaria entera para consultarla o revertirla.
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    ## @brief Distingue qa para calidad y dedup para duplicidad.
-    # @details Determina cómo interpretar el veredicto y la segunda pregunta, sin un Enum SQL.
-    kind: Mapped[str] = mapped_column(String)
-    ## @brief Identifica la pregunta principal evaluada mediante una clave foránea indexada.
-    # @details Referencia Question.id con ON DELETE CASCADE.
-    question_id: Mapped[str] = mapped_column(
-        ForeignKey("questions.id", ondelete="CASCADE"), index=True
-    )
-    ## @brief Identifica la segunda pregunta de un juicio de duplicidad, si existe.
-    # @details Referencia Question.id con ON DELETE SET NULL para conservar la decisión al borrar
-    # esa pregunta.
-    related_question_id: Mapped[str | None] = mapped_column(
-        ForeignKey("questions.id", ondelete="SET NULL"), nullable=True
-    )
-    ## @brief Guarda el resultado del juicio o del descarte automático.
-    # @details Su significado depende de kind; los servicios suspenden la pregunta si el veredicto
-    # lo exige.
+    target_kind: Mapped[str] = mapped_column(String)
+    target_id: Mapped[str] = mapped_column(String, index=True)
+    document_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id", ondelete="SET NULL"), nullable=True)
+    heading_path: Mapped[str | None] = mapped_column(String, nullable=True)
     verdict: Mapped[str] = mapped_column(String)
-    ## @brief Conserva la justificación textual de la decisión; por defecto, queda vacía.
-    reasoning: Mapped[str] = mapped_column(Text, default="")
-    ## @brief Vincula la decisión con el trabajo que la originó cuando existe.
-    # @details Referencia Job.id con ON DELETE SET NULL para conservar la auditoría al borrar el
-    # trabajo.
-    job_id: Mapped[int | None] = mapped_column(
-        ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True
-    )
-    ## @brief Indica si ya se aplicó la reversión para evitar repetir sus efectos.
-    # @details Empieza en False; revertir no garantiza reactivar la pregunta si quedan otras causas
-    # de suspensión.
-    reverted: Mapped[bool] = mapped_column(Boolean, default=False)
-    ## @brief Conserva el estado editorial anterior que puede recuperarse al revertir.
-    # @details Admite NULL; al encadenar decisiones negativas, los servicios propagan el estado
-    # restaurable.
-    previous_status: Mapped[str | None] = mapped_column(String, nullable=True)
-    ## @brief Conserva si la suspensión anterior dependía de la fuente.
-    # @details Es opcional y acompaña a previous_status; restaurarla exige comprobar el origen y las
-    # demás decisiones.
-    previous_source_suspended: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    ## @brief Registra el instante UTC de reversión; admite NULL mientras no haya fecha registrada.
-    reverted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    ## @brief Identifica la versión evaluada del contenido de la pregunta principal.
-    # @details Admite NULL y reserva 64 caracteres para SHA-256; las excepciones de duplicidad se
-    # vinculan a esa versión.
-    question_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    ## @brief Identifica la versión evaluada del contenido de la pregunta relacionada.
-    # @details Admite NULL y reserva 64 caracteres para SHA-256; junto con question_content_hash
-    # identifica la pareja comparada.
-    related_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    category: Mapped[str | None] = mapped_column(String, nullable=True)
+    dup_of: Mapped[str | None] = mapped_column(String, nullable=True)
+    user_right: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    reviewer: Mapped[str] = mapped_column(String, default="")
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("generation_runs.id", ondelete="SET NULL"), nullable=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+VERIFY_CATEGORIES = ("wrong_answer", "ambiguous", "ungrounded", "bad_distractor", "bad_explanation", "duplicate")
 
 
 ## @brief Una fila por ejecución de un trabajo (N10): qué modelo y plantilla produjo cada resultado.

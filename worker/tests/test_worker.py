@@ -114,7 +114,7 @@ def test_real_core_claim_to_result(tmp_path):
     assert response.status_code == 200 and response.json()["enqueued"] > 0
     output = {"questions": [{"statement": "¿Qué une las aristas de un grafo?", "answer": "Vértices",
                              "distractors": ["Colores", "Matrices", "Pesos", "Caminos", "Árboles"],
-                             "explanation": "Las aristas unen vértices.", "kind": "concept", "difficulty": 1}],
+                             "explanation": "Las aristas conectan los vértices de un grafo y representan relaciones entre ellos.", "kind": "concept", "difficulty": 1}],
               "skipped_reason": None, "journal_entry": "Se generó una pregunta sobre grafos."}
     backend = FakeBackend([ChatResult(json.dumps(output), "stop", 120, 50)])
     core = CoreClient("http://testserver", "worker-token", "test-worker", client=client)
@@ -123,7 +123,16 @@ def test_real_core_claim_to_result(tmp_path):
         question = session.scalar(select(Question))
         entry = session.scalar(select(CourseJournalEntry))
         assert question is not None and question.run_id is not None
+        assert question.status == "pending_verification"
+        question_id = question.id
         assert entry is not None and entry.entry == output["journal_entry"]
+    verdict = {"items": [{"id": question_id, "v": "ok", "c": None, "dup_of": None}],
+               "journal_entry": "Pregunta verificada."}
+    reviewer = FakeBackend([ChatResult(json.dumps(verdict), "stop", 90, 20)])
+    make_worker(core, reviewer, "verify").run_once()
+    with app.state.session_factory() as session:
+        assert session.get(Question, question_id).status == "active"
+    assert "RV-6" in reviewer.messages[0][0]["content"]
 
 
 def test_streaming_schema_reasoning_and_usage():

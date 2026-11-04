@@ -14,7 +14,8 @@ def _upload(client, slug, content: str, filename="apuntes.md"):
     )
 
 
-def test_upload_ingiere_inmediatamente(client, session):
+def test_upload_ingiere_inmediatamente(client, session, settings):
+    settings.chunk_min_tokens = 0
     make_course(client)
     resp = _upload(client, "grafos", NOTES_MD)
     assert resp.status_code == 201, resp.text
@@ -35,7 +36,8 @@ def test_upload_idempotente(client, session):
     assert len(session.scalars(select(Document)).all()) == 1
 
 
-def test_edicion_suspende_preguntas_de_chunks_desaparecidos(client, session):
+def test_edicion_suspende_preguntas_de_chunks_desaparecidos(client, session, settings):
+    settings.chunk_min_tokens = 0
     make_course(client)
     doc = _upload(client, "grafos", NOTES_MD).json()
     chunk = session.scalars(

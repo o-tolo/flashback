@@ -39,7 +39,7 @@ def load_profiles(settings: Settings) -> dict:
         config = yaml.safe_load(Path(settings.profiles_file).read_text(encoding="utf-8")) or {}
     else:
         config = {"backends": {"local": {"type": "openai_chat", "base_url": settings.llm_base_url}},
-                  "profiles": {"generate": {"backend": "local"}, "build": {"backend": "local"}}}
+                  "profiles": {"generate": {"backend": "local"}, "build": {"backend": "local"}, "verify": {"backend": "local", "params": {"temperature": 0.0}, "enable_thinking": True}}}
     backends = config.get("backends", {})
     profiles = {}
     for name, spec in config.get("profiles", {}).items():

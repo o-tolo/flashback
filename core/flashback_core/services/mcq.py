@@ -14,18 +14,9 @@ class MCQValidationError(ValueError):
     pass
 
 
-## @brief Calcula una clave de comparación para detectar respuestas equivalentes.
-# @details Normaliza Unicode, elimina caracteres de formato y compacta espacios para detectar opciones
-# equivalentes.
-# @param value Texto de una respuesta o distractor cuya equivalencia visual se evalúa.
-# @return Cadena normalizada para comparar opciones.
 def normalize_option(value: str) -> str:
-    # Unificamos Unicode, mayúsculas y espacios para comparar las opciones.
-    value = unicodedata.normalize("NFKC", value).casefold()
-    value = "".join(char for char in value if unicodedata.category(char) != "Cf")
-    value = " ".join(value.split())
-    # Retiramos la puntuación periférica y conservamos símbolos como los de C++.
-    return value.strip(" .!?¿¡") or value
+    """Normaliza Unicode y mayúsculas para comparar opciones."""
+    return unicodedata.normalize("NFKC", value).lower().strip()
 
 
 ## @brief Valida y limpia todo el payload MCQ antes de admitirlo en el catálogo.

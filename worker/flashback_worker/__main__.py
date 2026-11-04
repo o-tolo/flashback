@@ -11,11 +11,12 @@ from .backends.base import Cancelled
 from .budget import InputTooLarge, check_budget
 from .config import Settings, load_profiles
 from .core_client import CoreClient, CoreError, CoreStopped
-from .handlers import generate_questions, journal_compact
+from .handlers import generate_questions, journal_compact, verify_questions, fix_question
 from .profiles import JOB_PROFILES, build_backends
 from .validate import validate
 
-HANDLERS = {"generate_questions": generate_questions, "journal_compact": journal_compact}
+HANDLERS = {"generate_questions": generate_questions, "journal_compact": journal_compact,
+            "verify_questions": verify_questions, "fix_question": fix_question}
 
 
 class Worker:
@@ -26,8 +27,8 @@ class Worker:
             core.shutdown = self.shutdown
 
     def run_once(self):
-        profiles = sorted(set(self.backends) & set(JOB_PROFILES.values()))
-        types = sorted(k for k, v in JOB_PROFILES.items() if v in profiles)
+        profiles = sorted(set(self.backends) & {profile for kind, profile in JOB_PROFILES.items() if kind in HANDLERS})
+        types = sorted(k for k, v in JOB_PROFILES.items() if v in profiles and k in HANDLERS)
         if not types:
             raise ValueError("No hay perfiles con manejadores H1")
         response = self.core.claim(profiles, types, {"json_schema": True})

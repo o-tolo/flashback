@@ -3,7 +3,7 @@
 
 """Contexto compatible del worker: FOCUS actual, BACKGROUND y AVOID."""
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from ..models import Job, Question
 from .journal import estimate_tokens
@@ -48,10 +48,14 @@ def generation_payload(session, document, chunk, settings):
     size = settings.generation_neighbor_chars
     tokens = estimate_tokens(chunk.content)
     target = max(1, min(settings.question_max_per_chunk, round(tokens / settings.question_tokens_per_q)))
+    before = current[position - 1] if position else None
+    after = current[position + 1] if position + 1 < len(current) else None
+    parent_intro = "\n\n".join(c.content for c in current
+        if c.heading_path == chunk.parent_path and c.parent_path != chunk.parent_path)
     return {"heading_path": chunk.heading_path, "content": chunk.content, "language": document.language,
-            "part": 1, "parts": 1, "parent_intro": "",
-            "background_before": current[position - 1].content[-size:] if position and size else "",
-            "background_after": current[position + 1].content[:size] if position + 1 < len(current) and size else "",
+            "part": chunk.part, "parts": chunk.parts, "parent_intro": parent_intro[:settings.generation_parent_intro_chars],
+            "background_before": before.content[-size:] if before and before.parent_path == chunk.parent_path and size else "",
+            "background_after": after.content[:size] if after and after.parent_path == chunk.parent_path and size else "",
             "avoid": list(dict.fromkeys(avoid)), "target_count": target}
 
 
@@ -72,6 +76,10 @@ def generate_more(session, document, settings, n):
     for chunk in chunks:
         if len(jobs) >= n:
             break
+        active_count = session.scalar(select(func.count(Question.id)).where(
+            Question.chunk_id == chunk.id, Question.status == "active"))
+        if active_count >= settings.question_max_active_per_chunk:
+            continue
         pending = session.scalar(select(Job.id).where(Job.type == "generate_questions", Job.chunk_id == chunk.id,
                                   Job.invalidated_at.is_(None), Job.status.in_(["pending", "claimed"])).limit(1))
         if pending is not None:

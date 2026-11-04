@@ -122,6 +122,44 @@ class Settings(BaseSettings):
     ## @brief Reintentos locales del Worker tras un fallo de esquema (documentado aquí; lo aplica el Worker).
     worker_validation_retries: int = Field(default=1, ge=0, le=5)
 
+    ## @brief Ejecuta el lint al ingerir y guarda el informe en el documento.
+    lint_enabled: bool = True
+    ## @brief Si es verdadero, un Apunte con lint_status=error no genera preguntas.
+    lint_errors_block_generation: bool = False
+    ## @brief Profundidad máxima de encabezados que el lint considera correcta.
+    lint_max_heading_depth: int = Field(default=4, ge=1, le=6)
+    ## @brief Tokens por debajo de los cuales una sección se considera casi vacía.
+    lint_min_section_tokens: int = Field(default=40, ge=0)
+    ## @brief Palabras mínimas de una sección (L09).
+    lint_min_words: int = Field(default=20, ge=0)
+    ## @brief Referencias relativas prohibidas en los apuntes (L06), por idioma.
+    lint_relative_refs: dict[str, list[str]] = {
+        "es": ["como vimos", "como se vio", "como hemos visto", "como se mencionó", "como dijimos",
+               "en el apartado anterior", "en la sección anterior", "en el capítulo anterior", "la figura", "el siguiente apartado"],
+        "gl": ["como vimos", "como se viu", "no apartado anterior", "na sección anterior", "a figura"],
+        "en": ["as we saw", "as seen above", "as mentioned earlier", "in the previous section", "the figure", "see above"],
+    }
+    ## @brief Títulos genéricos prohibidos entre encabezados (L08), comparados en minúsculas.
+    lint_generic_titles: list[str] = ["introducción", "introduccion", "notas", "resumen", "varios", "otros",
+                                      "contenido", "generalidades", "introduction", "notes", "summary", "misc", "other"]
+    ## @brief Patrones de metadiscurso (L11).
+    lint_metadiscourse: list[str] = ["en este capítulo veremos", "en este capitulo veremos", "a continuación veremos",
+                                     "en esta sección", "in this chapter we will", "in this section we"]
+    ## @brief Solapamiento mínimo (difflib) para considerar que un fragmento nuevo sustituye a uno antiguo (D10).
+    chunk_remap_overlap: float = Field(default=0.5, ge=0.0, le=1.0)
+    ## @brief Longitud mínima de la explicación de una pregunta generada (V3).
+    question_explanation_min_chars: int = Field(default=60, ge=1)
+    ## @brief Frases prohibidas en enunciados, opciones y explicaciones (V5, QG-2/QG-4).
+    question_banned_phrases: list[str] = ["según el texto", "segun el texto", "en el fragmento", "como se menciona",
+                                          "según el fragmento", "todas las anteriores", "ninguna de las anteriores",
+                                          "according to the text", "all of the above", "none of the above"]
+    ## @brief Máximo de preguntas activas por fragmento al pedir «generar más».
+    question_max_active_per_chunk: int = Field(default=8, ge=1)
+    ## @brief Intentos automáticos de fix_question antes de retirar una pregunta rechazada por el revisor.
+    verify_fix_rounds: int = Field(default=1, ge=0, le=5)
+    ## @brief Marcas pendientes necesarias para crear verify_flagged (H7).
+    flag_batch_size: int = Field(default=5, ge=1)
+
     ## @brief Activa la normalización del texto al calcular hashes de fragmentos.
     # @details Usa normalize_text para reconocer contenido equivalente al reingerir.
     # El hash de Document sigue usando el Markdown íntegro en UTF-8.

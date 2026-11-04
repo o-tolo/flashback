@@ -1,7 +1,7 @@
 """Construcción de backends para los perfiles con manejador en H1."""
 from .backends.openai_chat import OpenAIChatBackend
 
-JOB_PROFILES = {"generate_questions": "generate", "journal_compact": "build"}
+JOB_PROFILES = {"generate_questions": "generate", "journal_compact": "build", "verify_questions": "verify", "fix_question": "generate"}
 
 
 def build_backends(profiles):

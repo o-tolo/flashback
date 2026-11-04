@@ -40,8 +40,10 @@ class Counts(BaseModel):
     active: int
     ## @brief Filas de preguntas suspendidas y excluidas de selección.
     suspended: int
-    ## @brief Filas cuyo status editorial es stale.
-    stale: int
+    ## @brief Filas pendientes de verificación, marcadas o retiradas.
+    pending_verification: int
+    flagged: int
+    retired: int
     ## @brief MCQ activas con payload y QuestionState válidos según los filtros actuales.
     reviewable: int
     ## @brief Repasables con fase new, reps=0 y last_review ausente.

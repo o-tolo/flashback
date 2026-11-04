@@ -6,23 +6,10 @@
 from sqlalchemy import select, text
 
 from ..models import Question, utcnow
-from .dedup import classify_embedding, insert_question_vector
-from .judges import record_judge_decision
+from .dedup import insert_question_vector
 from .mcq import is_valid_mcq
-from .projection import project_document_questions
-from .questions import question_document
 
 
-## @brief Vectoriza preguntas pendientes sin regenerarlas ni reiniciar su memoria.
-# @details Vectoriza hasta limit preguntas y aplica las bandas de dedup. Suspende descartes con auditoría y
-# encola judge_dedup para los casos intermedios.
-# @param session Sesión para guardar vectores, decisiones y trabajos de arbitraje.
-# @param settings Bandas de dedup, reglas MCQ y prioridad del juez.
-# @param embedder Adaptador remoto de embeddings; devuelve None cuando la vectorización debe aplazarse.
-# @param limit Máximo de registros o elementos a procesar en esta llamada, sin consumir cupo por descargar.
-# @return Contadores embedded, suspended, judged y pending del lote atendido.
-# @note Hace flush de los efectos pero deja el commit al llamador. Si la GPU no responde conserva pendientes y
-# no bloquea el repaso.
 def retry_questions(session, settings, embedder, limit=100):
     # Reunimos en pending las MCQ activas que todavía necesitan vector.
     stats = {"embedded": 0, "suspended": 0, "judged": 0, "pending": 0}
@@ -44,18 +31,8 @@ def retry_questions(session, settings, embedder, limit=100):
             stats["pending"] = len(pending)
             return stats
         for question, vector in zip(pending, vectors):
-            verdict = classify_embedding(session, vector, question.course_id, settings, candidate_id=question.id)
-            if verdict.action == "drop":
-                # Registramos el descarte y actualizamos la proyección para retirar la pregunta suspendida.
-                record_judge_decision(session, question, kind="dedup", related_question_id=verdict.related_question_id,
-                                      verdict="dropped", reasoning="Deduplicación diferida tras recuperar embeddings")
-                document = question_document(session, question)
-                if document is not None:
-                    project_document_questions(session, document, settings)
-                stats["suspended"] += 1
-            else:
-                insert_question_vector(session, question.id, vector)
-                question.embedded_at = utcnow()
-                stats["embedded"] += 1
+            insert_question_vector(session, question.id, vector)
+            question.embedded_at = utcnow()
+            stats["embedded"] += 1
             session.flush()
     return stats

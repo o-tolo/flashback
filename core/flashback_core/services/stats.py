@@ -62,7 +62,7 @@ def streak_summary(session, settings, now=None):
 # @details Crea diccionarios independientes para states y coverage en cada acumulador.
 # @return Diccionario nuevo con el esquema de métricas canónicas.
 def _empty():
-    return {"active": 0, "suspended": 0, "stale": 0, "reviewable": 0, "new": 0, "due": 0,
+    return {"active": 0, "suspended": 0, "pending_verification": 0, "flagged": 0, "retired": 0, "reviewable": 0, "new": 0, "due": 0,
             "reviews_today": 0, "questions_reviewed_today": 0,
             "states": {"new": 0, "learning": 0, "review": 0, "relearning": 0},
             "coverage": {"total_chunks": 0, "covered_chunks": 0, "uncovered_chunks": 0, "ratio": 0.0}}
@@ -88,7 +88,7 @@ def overview(session, settings, now=None):
     questions = list(session.execute(select(Question, QuestionState).outerjoin(QuestionState)))
     for question, state in questions:
         metric = by_course[question.course_id]
-        if question.status in ("active", "suspended", "stale"):
+        if question.status in ("active", "suspended", "pending_verification", "flagged", "retired"):
             metric[question.status] += 1
         if (question.status != "active" or question.type != "mcq" or not review_state_is_valid(state)
                 or not is_valid_mcq(question.payload, settings)):
@@ -117,7 +117,7 @@ def overview(session, settings, now=None):
         total = _empty()
         for course_id in ids:
             metric = by_course[course_id]
-            for key in ("active", "suspended", "stale", "reviewable", "new", "due", "reviews_today", "questions_reviewed_today"):
+            for key in ("active", "suspended", "pending_verification", "flagged", "retired", "reviewable", "new", "due", "reviews_today", "questions_reviewed_today"):
                 total[key] += metric[key]
             for key in total["states"]:
                 total["states"][key] += metric["states"][key]

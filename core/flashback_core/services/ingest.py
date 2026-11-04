@@ -21,9 +21,6 @@ import hashlib
 import re
 import unicodedata
 from collections import defaultdict, deque
-from dataclasses import dataclass
-
-from markdown_it import MarkdownIt
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -44,231 +41,19 @@ from .embeddings import EmbeddingClient
 from .projection import document_questions, project_document_questions
 from .paths import course_path, data_path, validate_relative, validate_slug
 
-## @brief Localiza encabezados y bloques con un parser Markdown compartido.
-# @details Sus mapas usan índices de líneas físicas; las matemáticas se detectan aparte.
-_md = MarkdownIt()
+from .chunker import Section, chunk_markdown, estimate_tokens, frontmatter, pack_sections, split_sections
 
 
-## @brief Normaliza el texto para comparar el contenido de los fragmentos.
-# @details Aplica NFKD y minúsculas, conserva los caracteres admitidos por \w y \s
-# y compacta los espacios. La puntuación y las marcas combinantes excluidas se pierden.
-# @param text Texto original del fragmento.
-# @return Texto normalizado y recortado, posiblemente vacío.
 def normalize_text(text: str) -> str:
     text = unicodedata.normalize("NFKD", text).lower()
     text = re.sub(r"[^\w\s]", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
-## @brief Calcula el SHA-256 del contenido de un fragmento.
-# @details Aplica normalize_text si settings.hash_normalized está activo y codifica
-# en UTF-8. La ruta y el ordinal quedan fuera del hash: varias ocurrencias pueden compartirlo.
-# @param text Contenido completo del fragmento.
-# @param settings Configuración que elige texto normalizado o literal.
-# @return Hash hexadecimal de 64 caracteres.
-# @exception UnicodeEncodeError Si el texto contiene sustitutos inválidos para UTF-8.
-# @note El hash del documento completo siempre usa el Markdown literal.
 def content_hash(text: str, settings: Settings) -> str:
     if settings.hash_normalized:
         text = normalize_text(text)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-## @brief Estima los tokens del texto a razón de cuatro caracteres por token.
-# @param text Texto que se mide, incluida la cadena vacía.
-# @return max(1, len(text) // 4), con división entera.
-# @note Orienta el empaquetado; el tokenizador del modelo puede dar otra cuenta.
-def estimate_tokens(text: str) -> int:
-    return max(1, len(text) // 4)
-
-
-## @brief Agrupa el contenido de una sección con su ruta de encabezados.
-# @details El constructor generado asigna ambos campos sin validarlos.
-# Dos secciones con los mismos valores pueden representar ocurrencias distintas.
-# @param heading_path Ruta asignada al construir la sección.
-# @param content Contenido asignado al construir la sección.
-@dataclass
-class Section:
-    ## @brief Conserva los títulos unidos por « > »; la cadena vacía identifica el preámbulo.
-    # @note Restringe las fusiones de secciones y no participa en content_hash.
-    heading_path: str
-    ## @brief Conserva el Markdown fuente que se indexará, con finales normalizados al trocear.
-    # @note Si la sección carece de cuerpo, puede contener su encabezado fuente.
-    content: str
-
-
-## @brief Divide Markdown en secciones conservando la jerarquía de sus encabezados.
-# @details Abre sección con heading_open de nivel cero, con mapa y fuera de las
-# matemáticas. Conserva los encabezados sin cuerpo al abrir un hermano o ancestro
-# y al terminar; los ancestros vacíos intermedios aportan su título a la ruta.
-# @param markdown Documento Markdown completo.
-# @return Secciones en orden, con rutas unidas por « > » y cuerpos sin LF en los extremos.
-# El preámbulo tiene ruta vacía; los cuerpos de solo espacios se omiten.
-# @note _source_lines normaliza CRLF y CR a LF y conserva el resto del texto fuente.
-def split_sections(markdown: str) -> list[Section]:
-    """Trocea por encabezados manteniendo la ruta (ej. 'Grafos > Recorridos > BFS')."""
-    tokens = _md.parse(markdown)
-    sections: list[Section] = []
-    # Conservamos niveles y títulos en heading_stack para formar la ruta.
-    heading_stack: list[tuple[int, str]] = []
-    lines = _source_lines(markdown)
-    math_ranges = _display_math_ranges(lines, tokens)
-    # Medimos cursor y los mapas en líneas: inicio incluido y fin excluido.
-    cursor = 0
-    pending_heading = ""
-    for i, token in enumerate(tokens):
-        # Comprobamos que el encabezado abra sección fuera de las matemáticas.
-        if token.type != "heading_open" or token.level != 0 or token.map is None:
-            continue
-        start, end = token.map
-        if any(begin <= start < finish for begin, finish in math_ranges):
-            continue
-        level = int(token.tag[1])
-        body = "".join(lines[cursor:start]).strip("\n")
-        path = " > ".join(title for _, title in heading_stack)
-        if body.strip():
-            sections.append(Section(path, body))
-        elif heading_stack and level <= heading_stack[-1][0]:
-            # Conservamos el encabezado sin cuerpo al abrir un hermano o ancestro.
-            sections.append(Section(path, pending_heading))
-        title = tokens[i + 1].content.strip()
-        # Retiramos de la pila los títulos de nivel igual o mayor al nuevo.
-        heading_stack = [(depth, value) for depth, value in heading_stack if depth < level]
-        heading_stack.append((level, title))
-        pending_heading = "".join(lines[start:end]).strip("\n")
-        cursor = end
-    body = "".join(lines[cursor:]).strip("\n")
-    path = " > ".join(title for _, title in heading_stack)
-    if body.strip():
-        sections.append(Section(path, body))
-    elif heading_stack:
-        sections.append(Section(path, pending_heading))
-    return sections
-
-
-## @brief Normaliza los finales a LF y separa las líneas físicas del Markdown.
-# @details Divide solo por LF para conservar los índices del parser; los separadores
-# Unicode permanecen dentro de la línea.
-# @param value Texto fuente cuyos finales se normalizan.
-# @return Lista no vacía cuya unión reproduce el texto con finales LF.
-# La última línea puede estar vacía y no recibe un LF añadido.
-def _source_lines(value: str) -> list[str]:
-    parts = value.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    return [line + "\n" for line in parts[:-1]] + [parts[-1]]
-
-
-## @brief Localiza bloques matemáticos multilínea para evitar cortes internos.
-# @details Fuera de fence y code_block, abre un rango si la línea empieza por $$
-# y lo contiene una sola vez, o por \[ sin terminar en \]. Una línea posterior
-# que termina en el cierre completa el rango; si falta, lo extiende hasta el final.
-# Las fórmulas cerradas en una sola línea no abren rangos.
-# @param lines Líneas físicas normalizadas, alineadas con los mapas del parser.
-# @param tokens Tokens del mismo Markdown, con los mapas de los bloques de código.
-# @return Pares (inicio incluido, fin excluido) ordenados y medidos en líneas.
-def _display_math_ranges(lines: list[str], tokens) -> list[tuple[int, int]]:
-    # Excluimos los bloques de código de la búsqueda de delimitadores matemáticos.
-    code = [token.map for token in tokens if token.type in ("fence", "code_block") and token.map]
-    ranges = []
-    opening = None
-    closing = ""
-    for index, line in enumerate(lines):
-        if any(start <= index < end for start, end in code):
-            continue
-        stripped = line.strip()
-        if opening is not None:
-            if stripped.endswith(closing):
-                ranges.append((opening, index + 1))
-                opening = None
-        elif stripped.startswith("$$") and stripped.count("$$") == 1:
-            opening, closing = index, "$$"
-        elif stripped.startswith("\\[") and not stripped.endswith("\\]"):
-            opening, closing = index, "\\]"
-    if opening is not None:
-        # Protegemos hasta el final si falta el cierre de opening.
-        ranges.append((opening, len(lines)))
-    return ranges
-
-
-## @brief Divide el Markdown en bloques que el empaquetado mantendrá completos.
-# @details Corta en los inicios de tokens de nivel cero, salvo los interiores
-# de rangos matemáticos. Los bloques del parser mantienen juntos código y listas.
-# @param content Cuerpo de la sección que se divide.
-# @return Bloques consecutivos cuya unión reproduce el contenido con finales LF.
-# @note Un bloque indivisible puede superar chunk_max_tokens.
-def _markdown_blocks(content: str) -> list[str]:
-    lines = _source_lines(content)
-    tokens = _md.parse(content)
-    math_ranges = _display_math_ranges(lines, tokens)
-    # Reunimos en boundaries los extremos y los inicios de bloques permitidos.
-    boundaries = {0, len(lines)}
-    for token in tokens:
-        if token.level == 0 and token.map is not None:
-            start = token.map[0]
-            if not any(begin < start < end for begin, end in math_ranges):
-                boundaries.add(start)
-    ordered = sorted(boundaries)
-    return ["".join(lines[start:end]) for start, end in zip(ordered, ordered[1:])]
-
-
-## @brief Fusiona secciones pequeñas de la misma ruta y divide las grandes por bloques.
-# @details Fusiona buffer con la siguiente sección si comparten padre y heading_path
-# y buffer no alcanza chunk_min_tokens. Después divide las que superan chunk_max_tokens.
-# @param sections Secciones ordenadas por aparición en el documento.
-# @param settings Umbrales estimados chunk_min_tokens y chunk_max_tokens.
-# @return Secciones empaquetadas en el mismo orden y con las mismas rutas;
-# reutiliza las originales cuando no necesita reconstruirlas.
-# @note Los bloques indivisibles pueden exceder el máximo y los residuos quedar bajo el mínimo.
-def pack_sections(sections: list[Section], settings: Settings) -> list[Section]:
-    """Fusiona secciones pequeñas con la siguiente del mismo padre; subdivide
-    las grandes por párrafos. Cotas: CHUNK_MIN_TOKENS / CHUNK_MAX_TOKENS."""
-    merged: list[Section] = []
-    buffer: Section | None = None
-    for section in sections:
-        if buffer is None:
-            buffer = section
-            continue
-        same_parent = buffer.heading_path.rsplit(" > ", 1)[0] == section.heading_path.rsplit(" > ", 1)[0]
-        # Exigimos la misma ruta para conservar el contexto del buffer.
-        if same_parent and buffer.heading_path == section.heading_path and estimate_tokens(buffer.content) < settings.chunk_min_tokens:
-            buffer = Section(
-                section.heading_path,
-                f"{buffer.content}\n\n{section.content}",
-            )
-        else:
-            merged.append(buffer)
-            buffer = section
-    if buffer is not None:
-        merged.append(buffer)
-
-    packed: list[Section] = []
-    for section in merged:
-        if estimate_tokens(section.content) <= settings.chunk_max_tokens:
-            packed.append(section)
-            continue
-        paragraphs = _markdown_blocks(section.content)
-        # Acumulamos bloques en current hasta que el siguiente supere chunk_max_tokens.
-        current = ""
-        for paragraph in paragraphs:
-            candidate = current + paragraph
-            if current and estimate_tokens(candidate) > settings.chunk_max_tokens:
-                if current.strip():
-                    packed.append(Section(section.heading_path, current.strip("\n")))
-                current = paragraph
-            else:
-                current = candidate
-        if current.strip():
-            packed.append(Section(section.heading_path, current.strip("\n")))
-    return packed
-
-
-## @brief Trocea el Markdown por encabezados y empaqueta sus bloques según el tamaño.
-# @details Combina split_sections y pack_sections para conservar las rutas y
-# mantener completos el código y las matemáticas multilínea.
-# @param markdown Markdown fuente que se indexará.
-# @param settings Tamaños mínimo y máximo estimados de los fragmentos.
-# @return Fragmentos Section en orden, listos para calcular hashes y reconciliar ocurrencias.
-def chunk_markdown(markdown: str, settings: Settings) -> list[Section]:
-    return pack_sections(split_sections(markdown), settings)
 
 
 ## @brief Vectoriza los fragmentos pendientes si el servicio responde.
@@ -341,7 +126,20 @@ def ingest_document(
         )
     ).scalar_one_or_none()
 
+    metadata, _, _ = frontmatter(markdown)
+    report = None
+    if settings.lint_enabled:
+        from .lint import lint_markdown
+        report = lint_markdown(markdown, settings)
+
     if document is not None and document.content_hash == doc_hash and document.chunker_version == CHUNKER_VERSION:
+        document.title = metadata.get("title") if isinstance(metadata.get("title"), str) else ""
+        document.language = metadata.get("language") if isinstance(metadata.get("language"), str) else "es"
+        build_id = metadata.get("build_id")
+        document.build_id = build_id if isinstance(build_id, int) and not isinstance(build_id, bool) else None
+        if report is not None:
+            document.lint_report = report
+            document.lint_status = report["lint_status"]
         # Reutilizamos los fragmentos vigentes y reintentamos sus vectores pendientes.
         was_deleted = document.deleted_at is not None
         document.deleted_at = None
@@ -355,7 +153,6 @@ def ingest_document(
         return document, "unchanged"
 
     new_sections = chunk_markdown(markdown, settings)
-
     outcome = "changed"
     if document is None:
         document = Document(
@@ -366,6 +163,13 @@ def ingest_document(
         session.add(document)
         session.flush()
         outcome = "new"
+    document.title = metadata.get("title") if isinstance(metadata.get("title"), str) else ""
+    document.language = metadata.get("language") if isinstance(metadata.get("language"), str) else "es"
+    build_id = metadata.get("build_id")
+    document.build_id = build_id if isinstance(build_id, int) and not isinstance(build_id, bool) else None
+    if report is not None:
+        document.lint_report = report
+        document.lint_status = report["lint_status"]
     document.content_hash = doc_hash
     document.chunker_version = CHUNKER_VERSION
     document.deleted_at = None
@@ -397,31 +201,29 @@ def ingest_document(
         elif chunk.content != section.content:
             # Invalidamos el vector si cambia el texto aunque coincida el hash normalizado.
             _remove_chunk_vector(session, chunk)
-        if chunk.id is not None and (chunk.content != section.content or chunk.heading_path != section.heading_path):
+        if chunk.id is not None and (chunk.content != section.content or chunk.heading_path != section.heading_path
+                                     or chunk.parent_path != section.parent_path or chunk.part != section.part
+                                     or chunk.parts != section.parts):
             # Invalidamos los trabajos si cambia el contenido o la ruta de encabezados.
             _invalidate_chunk_jobs(session, chunk)
         chunk.ordinal = ordinal
         chunk.content = section.content
         chunk.heading_path = section.heading_path
+        chunk.parent_path = section.parent_path
+        chunk.part, chunk.parts = section.part, section.parts
+        chunk.status = "active"
+        chunk.superseded_by = None
         chunk.retired_at = None
         chunks.append(chunk)
 
     # Reunimos en retained los IDs persistidos que siguen vigentes.
     retained = {chunk.id for chunk in chunks if chunk.id is not None}
-    for chunk in old_chunks:
-        if chunk.id in retained:
-            continue
-        # Asignamos -chunk.id y conservamos el texto y la procedencia histórica.
-        chunk.ordinal = -chunk.id
-        if chunk.retired_at is None:
-            chunk.retired_at = utcnow()
-            _remove_chunk_vector(session, chunk)
-            _invalidate_chunk_jobs(session, chunk)
-            for question in session.scalars(select(Question).where(
-                Question.chunk_id == chunk.id, Question.status == "active",
-            )):
-                question.status = "suspended"
-                question.source_suspended = True
+    session.flush()
+    old_ids = {chunk.id for chunk in old_chunks}
+    from .reconcile import reconcile_chunks
+    reconcile_chunks(session, [c for c in old_chunks if c.id not in retained],
+                     [c for c in chunks if c.id not in old_ids], settings,
+                     _retire_chunk, _remove_chunk_vector, _invalidate_chunk_jobs)
     session.flush()
     _restore_source_questions(session, document)
     _embed_chunks_lazy(session, chunks, settings, embedder)
@@ -431,6 +233,21 @@ def ingest_document(
     session.commit()
     session.expire(document, ["chunks"])
     return document, outcome
+
+
+def _retire_chunk(session: Session, chunk: DocumentChunk) -> None:
+    """Retira el fragmento y suspende las preguntas que dependen de él."""
+    chunk.ordinal = -chunk.id
+    if chunk.retired_at is None:
+        chunk.retired_at = utcnow()
+        chunk.status = "missing"
+        _remove_chunk_vector(session, chunk)
+        _invalidate_chunk_jobs(session, chunk)
+        for question in session.scalars(select(Question).where(
+            Question.chunk_id == chunk.id, Question.status == "active",
+        )):
+            question.status = "suspended"
+            question.source_suspended = True
 
 
 ## @brief Elimina el vector de un fragmento y lo marca pendiente de vectorización.

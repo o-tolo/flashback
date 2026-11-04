@@ -4,6 +4,25 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## H2 — Chunker, lint, generación estricta y verificación (2026-11-04)
+
+**Hecho**
+- Chunker v3 (`CHUNKER_VERSION=3`, `services/chunker.py`): fusión de hojas hermanas bajo el mismo padre (también hacia atrás), la introducción diminuta de un padre se une a su primera hoja, sin fragmentos de solo encabezado, subdivisión con `part/parts` sin partir `$$`, código ni tablas, cabecera YAML (`title`, `language`, `build_id`) fuera del contenido. Contexto de generación solo del mismo padre (`parent_intro`, vecinos truncados). Sobre `fixtures/demo-ia`: fragmentos por debajo de `CHUNK_MIN_TOKENS` bajan del 52 % (49 de 95) a ≤ 15 %.
+- Reconciliación al re-ingerir (`services/reconcile.py`): mismo encabezado + solapamiento `difflib` ≥ `CHUNK_REMAP_OVERLAP` ⇒ el fragmento antiguo pasa a `superseded`, sus preguntas quedan suspendidas y un `verify_questions` (`reverify`) las re-enlaza si el revisor las aprueba o las retira; sin sustituto ⇒ `missing` y preguntas suspendidas (reversible). Nunca se muestra «obsoleta».
+- Lint L01–L12 (`services/lint.py`), `GET /documents/{id}/lint` y `POST /lint`; informe guardado en el documento al ingerir (nunca bloquea).
+- Validación V1–V7 (`services/validation.py`) y esquema de generación con explicación obligatoria, sin `source_quote`.
+- Estados de pregunta `pending_verification → active → flagged/suspended/retired`; tabla `verifications` sustituye a `judge_decisions` (migración `0003`); `verify_questions` y `fix_question` (un único intento, `VERIFY_FIX_ROUNDS`); dedup D12: igualdad exacta ⇒ `retired`, similitud ≥ 0,88 ⇒ candidatos para el revisor, nunca descarte por umbral. Solo `active` se publica a la app; el resto viaja como tombstone.
+- Worker: manejadores `verify_questions` (rúbrica RV-1..6, `qv.verify@1`) y `fix_question` (`qg.fix@1`).
+- Verificación real con el modelo local: generar → verificar ⇒ pregunta `active` (2 ejecuciones `ok`, 7 406 tokens de salida).
+- Pruebas: Core 320, Worker 8.
+
+**Decisiones tomadas (Propuesto → a confirmar)**
+- Mientras el revisor re-verifica contra el texto nuevo, las preguntas del fragmento editado pasan a `suspended` (no se muestran en la app); no hay ronda de corrección en el re-enlace: `bad` ⇒ `retired`.
+- Los candidatos a duplicado se calculan con embeddings; sin servidor de embeddings solo actúa la igualdad exacta.
+- Se retiran los tipos `judge_qa`/`judge_dedup` y el endpoint de reversión de jueces.
+
+**Dependencias nuevas:** ninguna.
+
 ## H1 — Worker, cola, compuerta y diario (2026-11-04)
 
 **Hecho**

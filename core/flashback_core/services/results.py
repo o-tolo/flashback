@@ -1,25 +1,14 @@
-"""Recepción de resultados del Worker (C1): validación → efectos en la base.
+"""Valida los resultados del Worker y aplica sus efectos transaccionales."""
 
-Toda salida pasa por validación propia (esquema + reglas) antes de tocar la
-base, tanto si el Worker validó como si no (regla de contrato 4). La entrada
-de diario (`journal_entry`) se guarda en la misma transacción que el resultado.
-"""
-
-from sqlalchemy.orm import Session
-
-from ..config import Settings
-from ..models import DocumentChunk, GenerationRun, Job, Question, utcnow
-from .dedup import check_duplicate, insert_question_vector
-from .embeddings import EmbeddingClient
-from .judges import record_judge_decision
-from .mcq import MCQValidationError, validate_mcq
-from .projection import project_document_questions
+from ..models import DocumentChunk, Question, Verification
+from .dedup import check_duplicate
 from .questions import create_reviewable_question
 from .schemas import output_schema, schema_errors
+from .validation import validate_questions
 
 
 class ResultValidationError(ValueError):
-    def __init__(self, message: str, errors: list[str] | None = None):
+    def __init__(self, message, errors=None):
         super().__init__(message)
         self.errors = errors or [message]
 
@@ -28,25 +17,22 @@ class ResultConflictError(ResultValidationError):
     pass
 
 
-def validate_output(job: Job, output: object, settings: Settings) -> list[str]:
-    """Errores de esquema (incluye journal_entry obligatorio); lista vacía si es válida."""
+def validate_output(job, output, settings):
     if not isinstance(output, dict):
         return ["$: la salida debe ser un objeto"]
-    return schema_errors(output_schema(job.type, job.payload, settings), output)
+    errors = schema_errors(output_schema(job.type, job.payload, settings), output)
+    if not errors and not output["journal_entry"].strip():
+        errors.append("V1: journal_entry no puede estar vacío")
+    if not errors and job.type == "generate_questions":
+        _, errors = validate_questions(output, int(job.payload.get("target_count") or 1), settings)
+    if not errors and job.type == "fix_question" and output["result"] == "fixed" and output["question"] is not None:
+        _, errors = validate_questions({"questions": [output["question"]], "skipped_reason": None,
+                                        "journal_entry": output["journal_entry"]}, 1, settings)
+    return errors
 
 
-def _validate_mcq(item: dict, settings: Settings) -> dict:
-    try:
-        payload = validate_mcq(item, settings)
-    except MCQValidationError as exc:
-        raise ResultValidationError(str(exc)) from exc
-    if not payload["explanation"]:
-        raise ResultValidationError("explanation es obligatoria en las preguntas generadas")
-    return payload
-
-
-def process_generate_questions(session: Session, job: Job, output: dict, settings: Settings,
-                               embedder: EmbeddingClient, run: GenerationRun) -> dict:
+def process_generate_questions(session, job, output, settings, embedder, run):
+    from .verification import enqueue_verification
     chunk = session.get(DocumentChunk, job.chunk_id) if job.chunk_id else None
     if chunk is None or chunk.retired_at is not None or chunk.document.deleted_at is not None:
         raise ResultValidationError("chunk origen ya no existe")
@@ -56,51 +42,40 @@ def process_generate_questions(session: Session, job: Job, output: dict, setting
                            "language": chunk.document.language}.items()
     ):
         raise ResultValidationError("versión del origen del trabajo ya no es vigente")
-    raw_questions = output["questions"]
-    if not raw_questions and not (output.get("skipped_reason") or "").strip():
-        raise ResultValidationError("sin preguntas: indica skipped_reason")
-
-    payloads = [_validate_mcq(item, settings) for item in raw_questions]
+    payloads, errors = validate_questions(output, int(job.payload.get("target_count") or 1), settings)
+    if errors:
+        raise ResultValidationError("preguntas inválidas", errors)
     from .pending_embeddings import retry_questions
     retry_questions(session, settings, embedder, settings.embedding_retry_batch)
-    created, dropped = [], []
+    created, dropped, pending, candidates = [], [], [], []
     for payload in payloads:
         verdict = check_duplicate(session, payload["statement"], job.course_id, settings, embedder)
+        question = create_reviewable_question(session, course_id=job.course_id, chunk_id=chunk.id, run_id=run.id,
+                     source_document_id=chunk.document_id, payload=payload,
+                     status="retired" if verdict.action == "drop" else "pending_verification")
         if verdict.action == "drop":
-            question = Question(
-                course_id=job.course_id, chunk_id=chunk.id, payload=payload, run_id=run.id,
-                source_document_id=chunk.document_id, status="suspended",
-            )
-            session.add(question)
-            session.flush()
-            record_judge_decision(
-                session, question, kind="dedup", related_question_id=verdict.related_question_id,
-                verdict="dropped", reasoning="pregunta idéntica tras normalizar (descarte directo)",
-                job_id=job.id,
-            )
+            session.add(Verification(target_kind="question", target_id=question.id, verdict="bad", category="duplicate",
+                                     dup_of=verdict.related_question_id, reviewer="core:exact", run_id=run.id, job_id=job.id))
             dropped.append(question.id)
-            continue
-        question = create_reviewable_question(
-            session, course_id=job.course_id, chunk_id=chunk.id, run_id=run.id,
-            source_document_id=chunk.document_id, payload=payload, status="active",
-        )
-        if verdict.embedding is not None:
-            insert_question_vector(session, question.id, verdict.embedding)
-            question.embedded_at = utcnow()
-        created.append(question.id)
-    project_document_questions(session, chunk.document, settings)
-    return {"created": created, "dropped": dropped, "skipped_reason": output.get("skipped_reason")}
+        else:
+            created.append(question.id)
+            pending.append(question)
+            candidates.extend({"question_id": question.id, **candidate} for candidate in verdict.candidates or [])
+    verify = enqueue_verification(session, job, chunk, pending, candidates, 0, settings)
+    return {"created": created, "dropped": dropped, "skipped_reason": output.get("skipped_reason"),
+            "verify_job_id": verify.id if verify else None}
 
 
-def process_journal_compact(session: Session, job: Job, output: dict, settings: Settings) -> dict:
-    from .journal import apply_compaction
-    return apply_compaction(session, job, output)
-
-
-def process_result(session: Session, job: Job, output: dict, settings: Settings,
-                   embedder: EmbeddingClient, run: GenerationRun) -> dict:
+def process_result(session, job, output, settings, embedder, run):
     if job.type == "generate_questions":
         return process_generate_questions(session, job, output, settings, embedder, run)
+    if job.type == "verify_questions":
+        from .verification import process_verification
+        return process_verification(session, job, output, settings, embedder, run)
+    if job.type == "fix_question":
+        from .verification import process_fix
+        return process_fix(session, job, output, settings, embedder, run)
     if job.type == "journal_compact":
-        return process_journal_compact(session, job, output, settings)
+        from .journal import apply_compaction
+        return apply_compaction(session, job, output)
     raise ResultValidationError(f"tipo de trabajo desconocido: {job.type}")
