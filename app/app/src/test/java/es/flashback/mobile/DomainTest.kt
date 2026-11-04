@@ -1,0 +1,105 @@
+package es.flashback.mobile
+
+import es.flashback.mobile.data.remote.*
+import es.flashback.mobile.domain.*
+import es.flashback.mobile.session.VisibleTimer
+import es.flashback.mobile.ui.compatibleMath
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.time.Instant
+import kotlin.random.Random
+
+fun fixture(name: String): JsonObject = wire.parseToJsonElement(DomainTest::class.java.classLoader!!.getResource(name)!!.readText()).jsonObject
+fun samplePages(): List<SyncPage> = fixture("mobile-api-examples.json").getValue("bootstrap_pages").jsonArray.map { wire.decodeFromJsonElement(it) }
+class DomainTest {
+    @Test fun canonicalThreeTwoOneFromCore() {
+        val c = fixture("core-weighted-3-2-1.json")
+        val weights = c.getValue("weights").jsonObject.map { it.key.toLong() to it.value.jsonPrimitive.content.toBigDecimal() }.toMap()
+        c.getValue("indices").jsonArray.forEachIndexed { i, slot ->
+            assertEquals(c.getValue("expected_group_ids").jsonArray[i].jsonPrimitive.long,
+                Planning.weightedGroupAtDecimal(weights, slot.jsonPrimitive.content.toBigInteger()))
+        }
+    }
+    @Test fun canonicalWeightedStreams() {
+        fixture("planning_v1.json").getValue("weighted_group_cases").jsonArray.forEach { element ->
+            val c = element.jsonObject
+            val weights = c.getValue("weights").jsonObject.map { it.key.toLong() to it.value.jsonPrimitive.content.toBigDecimal() }.toMap()
+            c.getValue("indices").jsonArray.forEachIndexed { i, slot ->
+                assertEquals(c.getValue("expected_group_ids").jsonArray[i].jsonPrimitive.long, Planning.weightedGroupAtDecimal(weights, slot.jsonPrimitive.content.toBigInteger()))
+            }
+        }
+    }
+    @Test fun canonicalAbsoluteSlots() {
+        fixture("planning_v1.json").getValue("slot_cases").jsonArray.forEach { e ->
+            val c = e.jsonObject
+            val base = Planning.ordinal(c.getValue("local_date").jsonPrimitive.content) + c.getValue("reviews_today").jsonPrimitive.long
+            c.getValue("positions").jsonArray.forEachIndexed { i, position -> assertEquals(c.getValue("absolute_slots").jsonArray[i].jsonPrimitive.long, base + position.jsonPrimitive.long) }
+        }
+    }
+    @Test fun canonicalCandidateSelection() {
+        fixture("planning_v1.json").getValue("selection_cases").jsonArray.forEach { e ->
+            val c = e.jsonObject
+            val courses = c.getValue("courses").jsonArray.associate { it.jsonObject.getValue("id").jsonPrimitive.long to it.jsonObject.getValue("review_group_id").jsonPrimitive.long }
+            val weights = c.getValue("groups").jsonArray.associate { it.jsonObject.getValue("id").jsonPrimitive.long to it.jsonObject.getValue("weight").jsonPrimitive.double }
+            val candidates = c.getValue("candidates").jsonArray.map { value ->
+                val q = value.jsonObject; val course = q.getValue("course_id").jsonPrimitive.long
+                Candidate(q.getValue("id").jsonPrimitive.content, course, courses.getValue(course), q.getValue("is_new").jsonPrimitive.boolean, q["retrievability"]?.jsonPrimitive?.doubleOrNull, q["due_unix"]?.jsonPrimitive?.longOrNull?.let { Instant.ofEpochSecond(it).toString() })
+            }
+            assertEquals(c.getValue("expected_question_ids").jsonArray.map { it.jsonPrimitive.content }, Planning.select(candidates, weights, c.getValue("budget").jsonPrimitive.int, c.getValue("new_budget").jsonPrimitive.long, c.getValue("absolute_slot").jsonPrimitive.content.toBigInteger()).map { it.id })
+        }
+    }
+    @Test fun canonicalRecallCurve() {
+        fixture("fsrs_v1.json").getValue("retrievability").jsonArray.forEach { e ->
+            val c = e.jsonObject
+            assertEquals(c.getValue("expected").jsonPrimitive.double, Planning.retrievability(c.getValue("stability").jsonPrimitive.double, c.getValue("elapsed_days").jsonPrimitive.double), 1e-14)
+        }
+    }
+    @Test fun exactWireExponentAndHugeSlot() {
+        assertEquals(1L, Planning.weightedGroupAtDecimal(mapOf(1L to BigDecimal("1e23"), 2L to BigDecimal("1e22")), BigInteger.valueOf(9)))
+        val slot = BigInteger.TEN.pow(80)
+        assertEquals(2L, Planning.weightedGroupAt(mapOf(2L to 1.0), slot))
+        assertThrows(IllegalArgumentException::class.java) { Planning.weightedGroupAt(mapOf(1L to 0.0), BigInteger.ZERO) }
+    }
+    @Test fun madridMidnightAndBothDstChanges() {
+        val cases = mapOf("2026-03-28T22:59:59Z" to "2026-03-28", "2026-03-28T23:00:00Z" to "2026-03-29", "2026-03-29T00:59:59Z" to "2026-03-29", "2026-03-29T01:00:00Z" to "2026-03-29", "2026-03-29T22:00:00Z" to "2026-03-30", "2026-10-24T22:00:00Z" to "2026-10-25", "2026-10-25T00:59:59Z" to "2026-10-25", "2026-10-25T01:00:00Z" to "2026-10-25", "2026-10-25T23:00:00Z" to "2026-10-26")
+        cases.forEach { (now, expected) -> assertEquals(expected, Planning.localDate(Instant.parse(now), "Europe/Madrid")) }
+        assertEquals(1L, Planning.ordinal("0001-01-01")); assertEquals(3652059L, Planning.ordinal("9999-12-31"))
+    }
+    @Test fun microsecondDueOrderingAndCourseAlternation() {
+        val a = Candidate("z",11,2,false,.2,"2026-03-29T00:00:00.000001Z")
+        val b = a.copy(id = "a", due = "2026-03-29T02:00:00.000002+02:00")
+        assertEquals(listOf("z","a"), Planning.select(listOf(b,a), mapOf(2L to 1.0),2,0,BigInteger.ZERO).map { it.id })
+        val fresh = a.copy(id="new-11",isNew=true,retrievability=null,due=null)
+        val other = fresh.copy(id="new-12",courseId=12)
+        assertEquals(listOf("z","new-12","new-11"), Planning.select(listOf(fresh,other,a),mapOf(2L to 1.0),3,2,BigInteger.ZERO).map { it.id })
+    }
+    @Test fun mcqNormalizationAndStableOptionIds() {
+        assertEquals("strasse σ", Mcq.normalize(" ¡Ｓtraße\u200b  ς! "))
+        val q = samplePages().flatMap { it.records }.first { it.entity == "question" && !it.deleted }.question()
+        val options = Mcq.options(q,3,Random(1)); assertEquals(4,options.size); assertEquals(1,options.count { it.id == "correct" }); assertEquals(4,options.map { Mcq.normalize(it.text) }.distinct().size)
+        assertFalse(Mcq.valid(q.copy(payload=q.payload.copy(distractors=listOf("a","A","b"))),3))
+    }
+    @Test fun protocolRejectsBeforeApplyingAnything() {
+        samplePages().forEach { it.validate() }
+        val p = samplePages().first()
+        assertThrows(ProtocolException::class.java) { p.copy(protocol_version=2).validate() }
+        assertThrows(ProtocolException::class.java) { p.copy(parameters=p.parameters.copy(selection_version="future")).validate() }
+        assertThrows(ProtocolException::class.java) { p.copy(parameters=p.parameters.copy(offline_rescheduling=true)).validate() }
+        assertThrows(ProtocolException::class.java) { p.copy(parameters=p.parameters.copy(user_timezone="Unknown/Zone")).validate() }
+        assertThrows(ProtocolException::class.java) { p.copy(records=listOf(p.records.first().copy(id="wrong"))).validate() }
+    }
+    @Test fun visibleTimeExcludesBackgroundAndFeedback() {
+        var clock = 1000L; val timer = VisibleTimer(0) { clock }
+        timer.resume(); clock += 50; timer.pause(); clock += 5000; assertEquals(50L,timer.value())
+        timer.resume(); clock += 20; timer.pause(); assertEquals(70L,timer.value())
+        val capped = VisibleTimer(86399999) { clock }; capped.resume(); clock += 100; assertEquals(86400000L,capped.value())
+    }
+    @Test fun markdownKeepsCodeAndConvertsDollarMathOffline() {
+        assertEquals("E: \$\$x^2\$\$", compatibleMath("E: \$x^2\$"))
+        assertEquals("`\$x\$`", compatibleMath("`\$x\$`"))
+        assertFalse(compatibleMath("\$\\includegraphics{https://invalid/a}\$").contains("\\includegraphics"))
+    }
+}

@@ -1,0 +1,932 @@
+{
+  "bootstrap_pages": [
+    {
+      "protocol_version": 1,
+      "records": [
+        {
+          "entity": "review_group",
+          "id": "1",
+          "revision": 1,
+          "deleted": false,
+          "data": {
+            "id": 1,
+            "name": "General",
+            "weight": 1.0,
+            "enabled": true,
+            "created_at": "2026-10-19T13:20:07Z",
+            "updated_at": "2026-10-19T13:20:07Z"
+          }
+        }
+      ],
+      "next_cursor": "eyJhZnRlciI6MSwiY29uZmlnIjoiNmZmZmQyNGFlYWM5Y2FiZWI0ZWU0ZTBmNzM1NDFlOGYxZWNiNzZiMTFkZmVlMzIzNTRmNDZhMWI0NTBiMmM2MSIsImVwb2NoIjoiODgxZWJjYzctOTE4YS00ZTZkLTgxYzktMWZkMThkOGM3NjhhIiwia2luZCI6ImJvb3RzdHJhcCIsInYiOjEsIndhdGVybWFyayI6N30.500008c00b73366a4313884523972227129005f5981049408cb7d16b6e8cf3cc",
+      "has_more": true,
+      "changes_cursor": null,
+      "parameters": {
+        "scheduler_version": "flashback-fsrs-5-v1",
+        "weights": [
+          0.2121,
+          1.2931,
+          2.3065,
+          8.2956,
+          6.4133,
+          0.8334,
+          3.0194,
+          0.001,
+          1.8722,
+          0.1666,
+          0.796,
+          1.4835,
+          0.0614,
+          0.2629,
+          1.6483,
+          0.6014,
+          1.8729,
+          0.5425,
+          0.0912
+        ],
+        "desired_retention": 0.9,
+        "user_timezone": "Europe/Madrid",
+        "new_questions_per_day": 20,
+        "daily_question_budget": 50,
+        "daily_review_goal": 2,
+        "distractors_shown": 3,
+        "selection_version": "weighted-finish-v1",
+        "offline_rescheduling": false
+      },
+      "daily_usage": {
+        "local_date": "2026-03-30",
+        "reviews_today": 0,
+        "new_answered_today": 0,
+        "daily_budget_remaining": 50,
+        "new_budget_remaining": 20
+      },
+      "generated_at": "2026-03-30T10:00:00Z"
+    },
+    {
+      "protocol_version": 1,
+      "records": [
+        {
+          "entity": "course",
+          "id": "1",
+          "revision": 3,
+          "deleted": false,
+          "data": {
+            "id": 1,
+            "slug": "grafos",
+            "name": "Grafos",
+            "description": "",
+            "review_group_id": 1,
+            "tags": [
+              "cs"
+            ],
+            "created_at": "2026-10-19T13:20:07.852940Z",
+            "updated_at": "2026-10-19T13:20:07.852946Z"
+          }
+        }
+      ],
+      "next_cursor": "eyJhZnRlciI6MywiY29uZmlnIjoiNmZmZmQyNGFlYWM5Y2FiZWI0ZWU0ZTBmNzM1NDFlOGYxZWNiNzZiMTFkZmVlMzIzNTRmNDZhMWI0NTBiMmM2MSIsImVwb2NoIjoiODgxZWJjYzctOTE4YS00ZTZkLTgxYzktMWZkMThkOGM3NjhhIiwia2luZCI6ImJvb3RzdHJhcCIsInYiOjEsIndhdGVybWFyayI6N30.45cbfa3c49a572569fbd51393a57afffb767e93ace4b5c2b90caea480caf3c5b",
+      "has_more": true,
+      "changes_cursor": null,
+      "parameters": {
+        "scheduler_version": "flashback-fsrs-5-v1",
+        "weights": [
+          0.2121,
+          1.2931,
+          2.3065,
+          8.2956,
+          6.4133,
+          0.8334,
+          3.0194,
+          0.001,
+          1.8722,
+          0.1666,
+          0.796,
+          1.4835,
+          0.0614,
+          0.2629,
+          1.6483,
+          0.6014,
+          1.8729,
+          0.5425,
+          0.0912
+        ],
+        "desired_retention": 0.9,
+        "user_timezone": "Europe/Madrid",
+        "new_questions_per_day": 20,
+        "daily_question_budget": 50,
+        "daily_review_goal": 2,
+        "distractors_shown": 3,
+        "selection_version": "weighted-finish-v1",
+        "offline_rescheduling": false
+      },
+      "daily_usage": {
+        "local_date": "2026-03-30",
+        "reviews_today": 0,
+        "new_answered_today": 0,
+        "daily_budget_remaining": 50,
+        "new_budget_remaining": 20
+      },
+      "generated_at": "2026-03-30T10:00:00Z"
+    },
+    {
+      "protocol_version": 1,
+      "records": [
+        {
+          "entity": "question",
+          "id": "f80084b1-ad94-4bc9-9f65-018e1e962b9d",
+          "revision": 5,
+          "deleted": false,
+          "data": {
+            "id": "f80084b1-ad94-4bc9-9f65-018e1e962b9d",
+            "course_id": 1,
+            "type": "mcq",
+            "payload": {
+              "statement": "Pregunta 0: Estable",
+              "answer": "Cola",
+              "distractors": [
+                "Pila",
+                "Montículo",
+                "Árbol"
+              ],
+              "explanation": "FIFO."
+            },
+            "status": "active",
+            "state": {
+              "stability": 0.0,
+              "difficulty": 0.0,
+              "due": null,
+              "state": "new",
+              "reps": 0,
+              "lapses": 0,
+              "last_review": null
+            }
+          }
+        }
+      ],
+      "next_cursor": "eyJhZnRlciI6NSwiY29uZmlnIjoiNmZmZmQyNGFlYWM5Y2FiZWI0ZWU0ZTBmNzM1NDFlOGYxZWNiNzZiMTFkZmVlMzIzNTRmNDZhMWI0NTBiMmM2MSIsImVwb2NoIjoiODgxZWJjYzctOTE4YS00ZTZkLTgxYzktMWZkMThkOGM3NjhhIiwia2luZCI6ImJvb3RzdHJhcCIsInYiOjEsIndhdGVybWFyayI6N30.37736fe9c404ec701136b7277ae759b437fab465f654bc0022a26d89c6927948",
+      "has_more": true,
+      "changes_cursor": null,
+      "parameters": {
+        "scheduler_version": "flashback-fsrs-5-v1",
+        "weights": [
+          0.2121,
+          1.2931,
+          2.3065,
+          8.2956,
+          6.4133,
+          0.8334,
+          3.0194,
+          0.001,
+          1.8722,
+          0.1666,
+          0.796,
+          1.4835,
+          0.0614,
+          0.2629,
+          1.6483,
+          0.6014,
+          1.8729,
+          0.5425,
+          0.0912
+        ],
+        "desired_retention": 0.9,
+        "user_timezone": "Europe/Madrid",
+        "new_questions_per_day": 20,
+        "daily_question_budget": 50,
+        "daily_review_goal": 2,
+        "distractors_shown": 3,
+        "selection_version": "weighted-finish-v1",
+        "offline_rescheduling": false
+      },
+      "daily_usage": {
+        "local_date": "2026-03-30",
+        "reviews_today": 0,
+        "new_answered_today": 0,
+        "daily_budget_remaining": 50,
+        "new_budget_remaining": 20
+      },
+      "generated_at": "2026-03-30T10:00:00Z"
+    },
+    {
+      "protocol_version": 1,
+      "records": [
+        {
+          "entity": "question",
+          "id": "6a3f10c1-4c3b-4493-a592-1cbb2694776d",
+          "revision": 7,
+          "deleted": false,
+          "data": {
+            "id": "6a3f10c1-4c3b-4493-a592-1cbb2694776d",
+            "course_id": 1,
+            "type": "mcq",
+            "payload": {
+              "statement": "Pregunta 1: Variable",
+              "answer": "Cola",
+              "distractors": [
+                "Pila",
+                "Montículo",
+                "Árbol"
+              ],
+              "explanation": "FIFO."
+            },
+            "status": "active",
+            "state": {
+              "stability": 0.0,
+              "difficulty": 0.0,
+              "due": null,
+              "state": "new",
+              "reps": 0,
+              "lapses": 0,
+              "last_review": null
+            }
+          }
+        }
+      ],
+      "next_cursor": "eyJhZnRlciI6NywiY29uZmlnIjoiNmZmZmQyNGFlYWM5Y2FiZWI0ZWU0ZTBmNzM1NDFlOGYxZWNiNzZiMTFkZmVlMzIzNTRmNDZhMWI0NTBiMmM2MSIsImVwb2NoIjoiODgxZWJjYzctOTE4YS00ZTZkLTgxYzktMWZkMThkOGM3NjhhIiwia2luZCI6ImJvb3RzdHJhcCIsInYiOjEsIndhdGVybWFyayI6N30.3ad8689f0c022dbfa9c228aa86b1079ec67186475928358ccea3294c194c8ea5",
+      "has_more": false,
+      "changes_cursor": "eyJhZnRlciI6NywiY29uZmlnIjoiNmZmZmQyNGFlYWM5Y2FiZWI0ZWU0ZTBmNzM1NDFlOGYxZWNiNzZiMTFkZmVlMzIzNTRmNDZhMWI0NTBiMmM2MSIsImVwb2NoIjoiODgxZWJjYzctOTE4YS00ZTZkLTgxYzktMWZkMThkOGM3NjhhIiwia2luZCI6ImNoYW5nZXMiLCJ2IjoxLCJ3YXRlcm1hcmsiOm51bGx9.6c52cd0189daff4f1db9eede587e50dc9efe98095e2ba2a1694a06b39d6c4932",
+      "parameters": {
+        "scheduler_version": "flashback-fsrs-5-v1",
+        "weights": [
+          0.2121,
+          1.2931,
+          2.3065,
+          8.2956,
+          6.4133,
+          0.8334,
+          3.0194,
+          0.001,
+          1.8722,
+          0.1666,
+          0.796,
+          1.4835,
+          0.0614,
+          0.2629,
+          1.6483,
+          0.6014,
+          1.8729,
+          0.5425,
+          0.0912
+        ],
+        "desired_retention": 0.9,
+        "user_timezone": "Europe/Madrid",
+        "new_questions_per_day": 20,
+        "daily_question_budget": 50,
+        "daily_review_goal": 2,
+        "distractors_shown": 3,
+        "selection_version": "weighted-finish-v1",
+        "offline_rescheduling": false
+      },
+      "daily_usage": {
+        "local_date": "2026-03-30",
+        "reviews_today": 0,
+        "new_answered_today": 0,
+        "daily_budget_remaining": 50,
+        "new_budget_remaining": 20
+      },
+      "generated_at": "2026-03-30T10:00:00Z"
+    }
+  ],
+  "review_request": {
+    "reviews": [
+      {
+        "id": "f93c4828-ab62-49b5-aaf0-c8043a6ac4e8",
+        "question_id": "f80084b1-ad94-4bc9-9f65-018e1e962b9d",
+        "correct": false,
+        "elapsed_ms": 6000,
+        "reviewed_at": "2026-03-30T09:50:00+00:00"
+      },
+      {
+        "id": "f61d333d-3fa5-4843-90e8-b7946dc29e53",
+        "question_id": "f80084b1-ad94-4bc9-9f65-018e1e962b9d",
+        "correct": true,
+        "elapsed_ms": 6000,
+        "reviewed_at": "2026-03-30T09:40:00+00:00"
+      },
+      {
+        "id": "f93c4828-ab62-49b5-aaf0-c8043a6ac4e8",
+        "question_id": "f80084b1-ad94-4bc9-9f65-018e1e962b9d",
+        "correct": false,
+        "elapsed_ms": 6000,
+        "reviewed_at": "2026-03-30T09:50:00+00:00"
+      }
+    ]
+  },
+  "review_response": {
+    "outcomes": [
+      {
+        "review_id": "f93c4828-ab62-49b5-aaf0-c8043a6ac4e8",
+        "status": "applied",
+        "acknowledged": true,
+        "retryable": false,
+        "reason": null
+      },
+      {
+        "review_id": "f61d333d-3fa5-4843-90e8-b7946dc29e53",
+        "status": "applied",
+        "acknowledged": true,
+        "retryable": false,
+        "reason": null
+      },
+      {
+        "review_id": "f93c4828-ab62-49b5-aaf0-c8043a6ac4e8",
+        "status": "duplicate",
+        "acknowledged": true,
+        "retryable": false,
+        "reason": null
+      }
+    ]
+  },
+  "review_changes": [
+    {
+      "protocol_version": 1,
+      "records": [
+        {
+          "entity": "question",
+          "id": "f80084b1-ad94-4bc9-9f65-018e1e962b9d",
+          "revision": 8,
+          "deleted": false,
+          "data": {
+            "id": "f80084b1-ad94-4bc9-9f65-018e1e962b9d",
+            "course_id": 1,
+            "type": "mcq",
+            "payload": {
+              "statement": "Pregunta 0: Estable",
+              "answer": "Cola",
+              "distractors": [
+                "Pila",
+                "Montículo",
+                "Árbol"
+              ],
+              "explanation": "FIFO."
+            },
+            "status": "active",
+            "state": {
+              "stability": 0.523681409615172,
+              "difficulty": 8.14974706648856,
+              "due": "2026-03-30T10:00:00Z",
+              "state": "relearning",
+              "reps": 2,
+              "lapses": 1,
+              "last_review": "2026-03-30T09:50:00Z"
+            }
+          }
+        }
+      ],
+      "next_cursor": "eyJhZnRlciI6OCwiY29uZmlnIjoiNmZmZmQyNGFlYWM5Y2FiZWI0ZWU0ZTBmNzM1NDFlOGYxZWNiNzZiMTFkZmVlMzIzNTRmNDZhMWI0NTBiMmM2MSIsImVwb2NoIjoiODgxZWJjYzctOTE4YS00ZTZkLTgxYzktMWZkMThkOGM3NjhhIiwia2luZCI6ImNoYW5nZXMiLCJ2IjoxLCJ3YXRlcm1hcmsiOm51bGx9.27d353a47ff3d51ded1f46094a85bc848e12a3fcd3647db99964f1861c3d29af",
+      "has_more": false,
+      "changes_cursor": "eyJhZnRlciI6OCwiY29uZmlnIjoiNmZmZmQyNGFlYWM5Y2FiZWI0ZWU0ZTBmNzM1NDFlOGYxZWNiNzZiMTFkZmVlMzIzNTRmNDZhMWI0NTBiMmM2MSIsImVwb2NoIjoiODgxZWJjYzctOTE4YS00ZTZkLTgxYzktMWZkMThkOGM3NjhhIiwia2luZCI6ImNoYW5nZXMiLCJ2IjoxLCJ3YXRlcm1hcmsiOm51bGx9.27d353a47ff3d51ded1f46094a85bc848e12a3fcd3647db99964f1861c3d29af",
+      "parameters": {
+        "scheduler_version": "flashback-fsrs-5-v1",
+        "weights": [
+          0.2121,
+          1.2931,
+          2.3065,
+          8.2956,
+          6.4133,
+          0.8334,
+          3.0194,
+          0.001,
+          1.8722,
+          0.1666,
+          0.796,
+          1.4835,
+          0.0614,
+          0.2629,
+          1.6483,
+          0.6014,
+          1.8729,
+          0.5425,
+          0.0912
+        ],
+        "desired_retention": 0.9,
+        "user_timezone": "Europe/Madrid",
+        "new_questions_per_day": 20,
+        "daily_question_budget": 50,
+        "daily_review_goal": 2,
+        "distractors_shown": 3,
+        "selection_version": "weighted-finish-v1",
+        "offline_rescheduling": false
+      },
+      "daily_usage": {
+        "local_date": "2026-03-30",
+        "reviews_today": 2,
+        "new_answered_today": 1,
+        "daily_budget_remaining": 48,
+        "new_budget_remaining": 19
+      },
+      "generated_at": "2026-03-30T10:00:00Z"
+    }
+  ],
+  "suspension_changes": [
+    {
+      "protocol_version": 1,
+      "records": [
+        {
+          "entity": "question",
+          "id": "6a3f10c1-4c3b-4493-a592-1cbb2694776d",
+          "revision": 9,
+          "deleted": true,
+          "data": null
+        },
+        {
+          "entity": "question",
+          "id": "6a3f10c1-4c3b-4493-a592-1cbb2694776d",
+          "revision": 10,
+          "deleted": true,
+          "data": null
+        }
+      ],
+      "next_cursor": "eyJhZnRlciI6MTAsImNvbmZpZyI6IjZmZmZkMjRhZWFjOWNhYmViNGVlNGUwZjczNTQxZThmMWVjYjc2YjExZGZlZTMyMzU0ZjQ2YTFiNDUwYjJjNjEiLCJlcG9jaCI6Ijg4MWViY2M3LTkxOGEtNGU2ZC04MWM5LTFmZDE4ZDhjNzY4YSIsImtpbmQiOiJjaGFuZ2VzIiwidiI6MSwid2F0ZXJtYXJrIjpudWxsfQ.290ab265f19658bc5a77b0b1f2ae8de61e2e5222e30a8a7c3adc8e3e76f52072",
+      "has_more": false,
+      "changes_cursor": "eyJhZnRlciI6MTAsImNvbmZpZyI6IjZmZmZkMjRhZWFjOWNhYmViNGVlNGUwZjczNTQxZThmMWVjYjc2YjExZGZlZTMyMzU0ZjQ2YTFiNDUwYjJjNjEiLCJlcG9jaCI6Ijg4MWViY2M3LTkxOGEtNGU2ZC04MWM5LTFmZDE4ZDhjNzY4YSIsImtpbmQiOiJjaGFuZ2VzIiwidiI6MSwid2F0ZXJtYXJrIjpudWxsfQ.290ab265f19658bc5a77b0b1f2ae8de61e2e5222e30a8a7c3adc8e3e76f52072",
+      "parameters": {
+        "scheduler_version": "flashback-fsrs-5-v1",
+        "weights": [
+          0.2121,
+          1.2931,
+          2.3065,
+          8.2956,
+          6.4133,
+          0.8334,
+          3.0194,
+          0.001,
+          1.8722,
+          0.1666,
+          0.796,
+          1.4835,
+          0.0614,
+          0.2629,
+          1.6483,
+          0.6014,
+          1.8729,
+          0.5425,
+          0.0912
+        ],
+        "desired_retention": 0.9,
+        "user_timezone": "Europe/Madrid",
+        "new_questions_per_day": 20,
+        "daily_question_budget": 50,
+        "daily_review_goal": 2,
+        "distractors_shown": 3,
+        "selection_version": "weighted-finish-v1",
+        "offline_rescheduling": false
+      },
+      "daily_usage": {
+        "local_date": "2026-03-30",
+        "reviews_today": 2,
+        "new_answered_today": 1,
+        "daily_budget_remaining": 48,
+        "new_budget_remaining": 19
+      },
+      "generated_at": "2026-03-30T10:00:00Z"
+    }
+  ],
+  "final_changes": [
+    {
+      "protocol_version": 1,
+      "records": [
+        {
+          "entity": "question",
+          "id": "f80084b1-ad94-4bc9-9f65-018e1e962b9d",
+          "revision": 18,
+          "deleted": false,
+          "data": {
+            "id": "f80084b1-ad94-4bc9-9f65-018e1e962b9d",
+            "course_id": 1,
+            "type": "mcq",
+            "payload": {
+              "statement": "Pregunta 0: Estable",
+              "answer": "Cola",
+              "distractors": [
+                "Pila",
+                "Montículo",
+                "Árbol"
+              ],
+              "explanation": "FIFO."
+            },
+            "status": "active",
+            "state": {
+              "stability": 0.523681409615172,
+              "difficulty": 8.14974706648856,
+              "due": "2026-03-30T10:00:00Z",
+              "state": "relearning",
+              "reps": 2,
+              "lapses": 1,
+              "last_review": "2026-03-30T09:50:00Z"
+            }
+          }
+        },
+        {
+          "entity": "question",
+          "id": "6a3f10c1-4c3b-4493-a592-1cbb2694776d",
+          "revision": 19,
+          "deleted": false,
+          "data": {
+            "id": "6a3f10c1-4c3b-4493-a592-1cbb2694776d",
+            "course_id": 1,
+            "type": "mcq",
+            "payload": {
+              "statement": "Pregunta 1: Variable",
+              "answer": "Cola",
+              "distractors": [
+                "Pila",
+                "Montículo",
+                "Árbol"
+              ],
+              "explanation": "FIFO."
+            },
+            "status": "active",
+            "state": {
+              "stability": 0.0,
+              "difficulty": 0.0,
+              "due": null,
+              "state": "new",
+              "reps": 0,
+              "lapses": 0,
+              "last_review": null
+            }
+          }
+        }
+      ],
+      "next_cursor": "eyJhZnRlciI6MTksImNvbmZpZyI6IjZmZmZkMjRhZWFjOWNhYmViNGVlNGUwZjczNTQxZThmMWVjYjc2YjExZGZlZTMyMzU0ZjQ2YTFiNDUwYjJjNjEiLCJlcG9jaCI6Ijg4MWViY2M3LTkxOGEtNGU2ZC04MWM5LTFmZDE4ZDhjNzY4YSIsImtpbmQiOiJjaGFuZ2VzIiwidiI6MSwid2F0ZXJtYXJrIjpudWxsfQ.b0191dfdfa38d4c74c5a9492f2ba6933d20ae79f512f725fb2af5a99cc88a635",
+      "has_more": true,
+      "changes_cursor": null,
+      "parameters": {
+        "scheduler_version": "flashback-fsrs-5-v1",
+        "weights": [
+          0.2121,
+          1.2931,
+          2.3065,
+          8.2956,
+          6.4133,
+          0.8334,
+          3.0194,
+          0.001,
+          1.8722,
+          0.1666,
+          0.796,
+          1.4835,
+          0.0614,
+          0.2629,
+          1.6483,
+          0.6014,
+          1.8729,
+          0.5425,
+          0.0912
+        ],
+        "desired_retention": 0.9,
+        "user_timezone": "Europe/Madrid",
+        "new_questions_per_day": 20,
+        "daily_question_budget": 50,
+        "daily_review_goal": 2,
+        "distractors_shown": 3,
+        "selection_version": "weighted-finish-v1",
+        "offline_rescheduling": false
+      },
+      "daily_usage": {
+        "local_date": "2026-03-30",
+        "reviews_today": 2,
+        "new_answered_today": 1,
+        "daily_budget_remaining": 48,
+        "new_budget_remaining": 19
+      },
+      "generated_at": "2026-03-30T10:00:00Z"
+    },
+    {
+      "protocol_version": 1,
+      "records": [
+        {
+          "entity": "review_group",
+          "id": "2",
+          "revision": 20,
+          "deleted": false,
+          "data": {
+            "id": 2,
+            "name": "Principal",
+            "weight": 2.0,
+            "enabled": true,
+            "created_at": "2026-10-19T13:20:08.155728Z",
+            "updated_at": "2026-10-19T13:20:08.155735Z"
+          }
+        },
+        {
+          "entity": "course",
+          "id": "1",
+          "revision": 21,
+          "deleted": false,
+          "data": {
+            "id": 1,
+            "slug": "grafos",
+            "name": "Grafos",
+            "description": "",
+            "review_group_id": 2,
+            "tags": [
+              "cs"
+            ],
+            "created_at": "2026-10-19T13:20:07.852940Z",
+            "updated_at": "2026-10-19T13:20:08.163886Z"
+          }
+        }
+      ],
+      "next_cursor": "eyJhZnRlciI6MjEsImNvbmZpZyI6IjZmZmZkMjRhZWFjOWNhYmViNGVlNGUwZjczNTQxZThmMWVjYjc2YjExZGZlZTMyMzU0ZjQ2YTFiNDUwYjJjNjEiLCJlcG9jaCI6Ijg4MWViY2M3LTkxOGEtNGU2ZC04MWM5LTFmZDE4ZDhjNzY4YSIsImtpbmQiOiJjaGFuZ2VzIiwidiI6MSwid2F0ZXJtYXJrIjpudWxsfQ.64323390935e1b8f65d60bafcba0c119ae2441520932cc747e271d0f1ae17335",
+      "has_more": false,
+      "changes_cursor": "eyJhZnRlciI6MjEsImNvbmZpZyI6IjZmZmZkMjRhZWFjOWNhYmViNGVlNGUwZjczNTQxZThmMWVjYjc2YjExZGZlZTMyMzU0ZjQ2YTFiNDUwYjJjNjEiLCJlcG9jaCI6Ijg4MWViY2M3LTkxOGEtNGU2ZC04MWM5LTFmZDE4ZDhjNzY4YSIsImtpbmQiOiJjaGFuZ2VzIiwidiI6MSwid2F0ZXJtYXJrIjpudWxsfQ.64323390935e1b8f65d60bafcba0c119ae2441520932cc747e271d0f1ae17335",
+      "parameters": {
+        "scheduler_version": "flashback-fsrs-5-v1",
+        "weights": [
+          0.2121,
+          1.2931,
+          2.3065,
+          8.2956,
+          6.4133,
+          0.8334,
+          3.0194,
+          0.001,
+          1.8722,
+          0.1666,
+          0.796,
+          1.4835,
+          0.0614,
+          0.2629,
+          1.6483,
+          0.6014,
+          1.8729,
+          0.5425,
+          0.0912
+        ],
+        "desired_retention": 0.9,
+        "user_timezone": "Europe/Madrid",
+        "new_questions_per_day": 20,
+        "daily_question_budget": 50,
+        "daily_review_goal": 2,
+        "distractors_shown": 3,
+        "selection_version": "weighted-finish-v1",
+        "offline_rescheduling": false
+      },
+      "daily_usage": {
+        "local_date": "2026-03-30",
+        "reviews_today": 2,
+        "new_answered_today": 1,
+        "daily_budget_remaining": 48,
+        "new_budget_remaining": 19
+      },
+      "generated_at": "2026-03-30T10:00:00Z"
+    }
+  ],
+  "worker_claims": [
+    {
+      "id": 1,
+      "type": "generate_chunk",
+      "course_id": 1,
+      "chunk_id": 1,
+      "payload": {
+        "heading_path": "Estable",
+        "content": "Alpha.",
+        "language": "es",
+        "background_before": "",
+        "background_after": "Beta.",
+        "avoid": []
+      },
+      "priority": 10,
+      "attempts": 1,
+      "lease_expires_at": "2026-10-19T13:25:07.875786"
+    },
+    {
+      "id": 2,
+      "type": "generate_chunk",
+      "course_id": 1,
+      "chunk_id": 2,
+      "payload": {
+        "heading_path": "Variable",
+        "content": "Beta.",
+        "language": "es",
+        "background_before": "Alpha.",
+        "background_after": "",
+        "avoid": []
+      },
+      "priority": 10,
+      "attempts": 1,
+      "lease_expires_at": "2026-10-19T13:25:07.896339"
+    }
+  ],
+  "worker_results": [
+    {
+      "status": "done",
+      "outcome": {
+        "created": [
+          "f80084b1-ad94-4bc9-9f65-018e1e962b9d"
+        ],
+        "dropped": [],
+        "judged_dedup": []
+      }
+    },
+    {
+      "status": "done",
+      "outcome": {
+        "created": [
+          "6a3f10c1-4c3b-4493-a592-1cbb2694776d"
+        ],
+        "dropped": [],
+        "judged_dedup": []
+      }
+    }
+  ],
+  "due": {
+    "questions": [
+      {
+        "id": "f80084b1-ad94-4bc9-9f65-018e1e962b9d",
+        "course_slug": "grafos",
+        "group_id": 2,
+        "type": "mcq",
+        "statement": "Pregunta 0: Estable",
+        "options": [
+          {
+            "id": "0",
+            "text": "Pila"
+          },
+          {
+            "id": "1",
+            "text": "Árbol"
+          },
+          {
+            "id": "2",
+            "text": "Montículo"
+          },
+          {
+            "id": "3",
+            "text": "Cola"
+          }
+        ],
+        "correct_option_id": "3",
+        "explanation": "FIFO.",
+        "due": "2026-03-30T10:00:00Z",
+        "is_new": false,
+        "retrievability": 0.9984483377163185
+      },
+      {
+        "id": "6a3f10c1-4c3b-4493-a592-1cbb2694776d",
+        "course_slug": "grafos",
+        "group_id": 2,
+        "type": "mcq",
+        "statement": "Pregunta 1: Variable",
+        "options": [
+          {
+            "id": "0",
+            "text": "Montículo"
+          },
+          {
+            "id": "1",
+            "text": "Pila"
+          },
+          {
+            "id": "2",
+            "text": "Árbol"
+          },
+          {
+            "id": "3",
+            "text": "Cola"
+          }
+        ],
+        "correct_option_id": "3",
+        "explanation": "FIFO.",
+        "due": null,
+        "is_new": true,
+        "retrievability": null
+      }
+    ],
+    "generated_at": "2026-03-30T10:00:00Z",
+    "local_date": "2026-03-30",
+    "timezone": "Europe/Madrid",
+    "reviews_today": 2,
+    "new_answered_today": 1,
+    "daily_budget_remaining": 48,
+    "new_budget_remaining": 19,
+    "group_quotas": {
+      "2": 2
+    }
+  },
+  "overview": {
+    "calculated_at": "2026-03-30T10:00:00Z",
+    "local_date": "2026-03-30",
+    "timezone": "Europe/Madrid",
+    "global": {
+      "active": 2,
+      "suspended": 0,
+      "stale": 0,
+      "reviewable": 2,
+      "new": 1,
+      "due": 1,
+      "reviews_today": 2,
+      "questions_reviewed_today": 1,
+      "states": {
+        "new": 1,
+        "learning": 0,
+        "review": 0,
+        "relearning": 1
+      },
+      "coverage": {
+        "total_chunks": 2,
+        "covered_chunks": 2,
+        "uncovered_chunks": 0,
+        "ratio": 1.0
+      }
+    },
+    "courses": [
+      {
+        "active": 2,
+        "suspended": 0,
+        "stale": 0,
+        "reviewable": 2,
+        "new": 1,
+        "due": 1,
+        "reviews_today": 2,
+        "questions_reviewed_today": 1,
+        "states": {
+          "new": 1,
+          "learning": 0,
+          "review": 0,
+          "relearning": 1
+        },
+        "coverage": {
+          "total_chunks": 2,
+          "covered_chunks": 2,
+          "uncovered_chunks": 0,
+          "ratio": 1.0
+        },
+        "id": 1,
+        "slug": "grafos",
+        "group_id": 2
+      }
+    ],
+    "groups": [
+      {
+        "active": 0,
+        "suspended": 0,
+        "stale": 0,
+        "reviewable": 0,
+        "new": 0,
+        "due": 0,
+        "reviews_today": 0,
+        "questions_reviewed_today": 0,
+        "states": {
+          "new": 0,
+          "learning": 0,
+          "review": 0,
+          "relearning": 0
+        },
+        "coverage": {
+          "total_chunks": 0,
+          "covered_chunks": 0,
+          "uncovered_chunks": 0,
+          "ratio": 0.0
+        },
+        "id": 1,
+        "name": "General",
+        "enabled": true
+      },
+      {
+        "active": 2,
+        "suspended": 0,
+        "stale": 0,
+        "reviewable": 2,
+        "new": 1,
+        "due": 1,
+        "reviews_today": 2,
+        "questions_reviewed_today": 1,
+        "states": {
+          "new": 1,
+          "learning": 0,
+          "review": 0,
+          "relearning": 1
+        },
+        "coverage": {
+          "total_chunks": 2,
+          "covered_chunks": 2,
+          "uncovered_chunks": 0,
+          "ratio": 1.0
+        },
+        "id": 2,
+        "name": "Principal",
+        "enabled": true
+      }
+    ],
+    "daily_usage": {
+      "local_date": "2026-03-30",
+      "reviews_today": 2,
+      "new_answered_today": 1,
+      "daily_budget_remaining": 48,
+      "new_budget_remaining": 19
+    }
+  },
+  "streak": {
+    "streak": 1,
+    "active_days_streak": 1,
+    "timezone": "Europe/Madrid",
+    "goal": 2,
+    "today_reviews": 2,
+    "goal_met_today": true,
+    "local_date": "2026-03-30",
+    "calculated_at": "2026-03-30T10:00:00Z"
+  }
+}

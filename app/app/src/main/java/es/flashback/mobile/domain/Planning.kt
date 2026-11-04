@@ -1,0 +1,71 @@
+package es.flashback.mobile.domain
+
+import es.flashback.mobile.data.remote.*
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.text.Normalizer
+import java.time.*
+import java.util.Locale
+import kotlin.math.pow
+import kotlin.random.Random
+
+data class Candidate(val id: String, val courseId: Long, val groupId: Long, val isNew: Boolean, val retrievability: Double?, val due: String?, val item: SessionItem? = null)
+object Planning {
+    fun weightedGroupAt(weights: Map<Long, Double>, index: BigInteger): Long {
+        require(index.signum() >= 0 && weights.isNotEmpty())
+        val decimal = weights.mapValues { (_, v) -> require(v.isFinite() && v > 0); BigDecimal.valueOf(v) }
+        return weightedGroupAtDecimal(decimal, index)
+    }
+    fun weightedGroupAtDecimal(decimal: Map<Long, BigDecimal>, index: BigInteger): Long {
+        require(index.signum() >= 0 && decimal.isNotEmpty() && decimal.values.all { it.signum() > 0 })
+        val scale = decimal.values.maxOf { it.scale() }
+        val streams = decimal.mapValues { (_, v) -> v.movePointRight(scale).toBigIntegerExact() }
+        val total = streams.values.fold(BigInteger.ZERO, BigInteger::add)
+        val counts = streams.mapValues { (_, v) -> index * v / total }.toMutableMap()
+        var remaining = index - counts.values.fold(BigInteger.ZERO, BigInteger::add) + BigInteger.ONE
+        var chosen = streams.keys.first()
+        while (remaining > BigInteger.ZERO) {
+            chosen = streams.keys.minWith { a, b ->
+                val cmp = ((counts.getValue(a) + BigInteger.ONE) * streams.getValue(b)).compareTo((counts.getValue(b) + BigInteger.ONE) * streams.getValue(a))
+                if (cmp == 0) a.compareTo(b) else cmp
+            }
+            counts[chosen] = counts.getValue(chosen) + BigInteger.ONE
+            remaining -= BigInteger.ONE
+        }
+        return chosen
+    }
+    fun localDate(now: Instant, timezone: String): String = now.atZone(ZoneId.of(timezone)).toLocalDate().toString()
+    fun ordinal(date: String): Long = LocalDate.parse(date).also { require(it.year in 1..9999) }.toEpochDay() + 719163
+    fun retrievability(stability: Double, elapsedDays: Double): Double = if (stability <= 0) 0.0 else (1 + (0.9.pow(-2) - 1) * elapsedDays / stability).pow(-0.5)
+    fun select(candidates: List<Candidate>, weights: Map<Long, Double>, budget: Int, newBudget: Long, absoluteSlot: BigInteger, exactWeights: Map<Long, BigDecimal>? = null): List<Candidate> {
+        val selected = mutableListOf<Candidate>(); val lastCourse = mutableMapOf<Long, Long>(); var fresh = newBudget
+        val comparator = compareBy<Candidate> { it.retrievability ?: 1.0 }
+            .thenBy { it.due?.let(::candidateInstant) ?: Instant.parse("9999-12-31T23:59:59.999999Z") }.thenBy { it.courseId }.thenBy { it.id }
+        for (isNew in listOf(false, true)) {
+            val pools = candidates.filter { it.isNew == isNew }.groupBy { it.groupId }.mapValues { it.value.toMutableList() }.toMutableMap()
+            while (pools.isNotEmpty() && selected.size < budget && (!isNew || fresh > 0)) {
+                val group = if (exactWeights != null) weightedGroupAtDecimal(pools.keys.associateWith { exactWeights.getValue(it) }, absoluteSlot + selected.size.toBigInteger()) else weightedGroupAt(pools.keys.associateWith { weights.getValue(it) }, absoluteSlot + selected.size.toBigInteger())
+                val pool = pools.getValue(group)
+                val alternatives = pool.filter { it.courseId != lastCourse[group] }
+                val chosen = (alternatives.ifEmpty { pool }).minWith(comparator)
+                selected += chosen; pool.remove(chosen); lastCourse[group] = chosen.courseId
+                if (pool.isEmpty()) pools.remove(group)
+                if (isNew) fresh--
+            }
+        }
+        return selected
+    }
+}
+object Mcq {
+    fun normalize(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+        .replace("ß", "ss").replace("ς", "σ").replace(Regex("\\p{Cf}"), "")
+        .replace(Regex("[\\p{Z}\\s\\uFEFF]+"), " ").trim().trim(' ', '.', '!', '?', '¿', '¡')
+    fun valid(q: Question, shown: Int): Boolean {
+        val keys = q.payload.distractors.map(::normalize)
+        return shown >= 1 && normalize(q.payload.statement).isNotEmpty() && normalize(q.payload.answer).isNotEmpty() && keys.size >= shown && keys.all { it.isNotEmpty() } && keys.distinct().size == keys.size && normalize(q.payload.answer) !in keys
+    }
+    fun options(q: Question, shown: Int, random: Random = Random.Default): List<Option> {
+        require(valid(q, shown)) { "Pregunta MCQ inválida: opciones insuficientes o repetidas." }
+        return (listOf(Option("correct", q.payload.answer)) + q.payload.distractors.shuffled(random).take(shown).mapIndexed { i, s -> Option("distractor-$i", s) }).shuffled(random)
+    }
+}
