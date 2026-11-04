@@ -310,6 +310,11 @@ class Question(TimestampMixin, Base):
     ## @brief Registra la fecha UTC de vectorización del enunciado.
     # @details NULL permite localizar preguntas pendientes de vectorizar o reintentar.
     embedded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ## @brief Ejecución del Worker que generó la pregunta; nulo en las importadas (N10).
+    run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("generation_runs.id", ondelete="SET NULL"), nullable=True)
+    ## @brief generated (producida por el pipeline) o imported (banco externo).
+    origin: Mapped[str] = mapped_column(String, default="generated", server_default="generated")
 
     ## @brief Expone el estado de aprendizaje de la pregunta mediante el ORM.
     # @details Es la inversa escalar de QuestionState.question; la clave primaria compartida limita
@@ -471,14 +476,24 @@ class SyncChange(Base):
 
 
 ## @brief Enumera los contratos de trabajo reconocidos por el núcleo.
-# @details generate_chunk genera preguntas; judge_qa y judge_dedup auditan calidad y duplicidad;
+# @details generate_questions genera preguntas; judge_qa y judge_dedup auditan calidad y duplicidad;
 # summarize_document crea resúmenes y update_scratchpad actualiza el cuaderno.
 # Job.type usa estos nombres sin un Enum SQL.
 JOB_TYPES = (
-    "generate_chunk",
+    "generate_questions",
+    "journal_compact",
     "judge_qa",
     "judge_dedup",
 )
+## @brief Perfiles del Worker (N8): cada trabajo se atiende con uno.
+JOB_PROFILES = ("generate", "build", "verify")
+## @brief Perfil que atiende cada tipo de trabajo.
+JOB_TYPE_PROFILE = {
+    "generate_questions": "generate",
+    "journal_compact": "build",
+    "judge_qa": "verify",
+    "judge_dedup": "verify",
+}
 ## @brief Enumera los estados operativos de la cola.
 # @details pending espera reclamación; claimed mantiene una reserva; done registra aceptación;
 # failed conserva un fallo.
@@ -549,6 +564,12 @@ class Job(TimestampMixin, Base):
     # @details Admite NULL; una fecha impide aplicar el resultado. Un rechazo por contenido no
     # siempre invalida el trabajo.
     invalidated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ## @brief Perfil del Worker que debe atender el trabajo (generate, build o verify).
+    profile: Mapped[str] = mapped_column(String, default="generate", server_default="generate", index=True)
+    ## @brief El Core pide al Worker detener el trabajo; lo comunica la respuesta del heartbeat (N7).
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    ## @brief Último progreso notificado por el heartbeat: fase, tokens generados y tokens/s.
+    progress: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 ## @brief Conserva una decisión reversible de calidad o duplicidad.
@@ -608,3 +629,77 @@ class JudgeDecision(TimestampMixin, Base):
     # @details Admite NULL y reserva 64 caracteres para SHA-256; junto con question_content_hash
     # identifica la pareja comparada.
     related_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+## @brief Una fila por ejecución de un trabajo (N10): qué modelo y plantilla produjo cada resultado.
+# @details El Worker rellena los metadatos en result y fail; un trabajo reintentado tiene varias filas.
+class GenerationRun(Base):
+    __tablename__ = "generation_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), index=True, nullable=True)
+    kind: Mapped[str] = mapped_column(String)
+    profile: Mapped[str] = mapped_column(String, default="")
+    backend: Mapped[str] = mapped_column(String, default="")
+    model: Mapped[str] = mapped_column(String, default="")
+    prompt_id: Mapped[str] = mapped_column(String, default="")
+    prompt_version: Mapped[int] = mapped_column(Integer, default=0)
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    input_hash: Mapped[str] = mapped_column(String, default="")
+    tokens_in: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, default=0)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    outcome: Mapped[str] = mapped_column(String)  # ok | invalid | error | cancelled
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    prompt_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow)
+
+
+## @brief Compuerta de la cola (N7): fila única con id=1.
+# @details mode: paused, run_n (remaining trabajos), drain (hasta vaciar la cola) o window (franja horaria diaria).
+class QueueControl(Base):
+    __tablename__ = "queue_control"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    mode: Mapped[str] = mapped_column(String, default="paused")
+    remaining: Mapped[int] = mapped_column(Integer, default=0)
+    window_start: Mapped[str | None] = mapped_column(String, nullable=True)  # HH:MM local
+    window_end: Mapped[str | None] = mapped_column(String, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+QUEUE_MODES = ("paused", "run_n", "drain", "window")
+
+
+## @brief Diario compactado de una asignatura (D19).
+class CourseJournal(Base):
+    __tablename__ = "course_journal"
+
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), primary_key=True)
+    content: Mapped[str] = mapped_column(Text, default="")
+    tokens: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+## @brief Una entrada de diario por resultado de trabajo; journal_compact las funde en CourseJournal.
+class CourseJournalEntry(Base):
+    __tablename__ = "course_journal_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
+    entry: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    compacted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+## @brief Modelo de embeddings con el que se calcularon los vectores actuales (C3).
+# @details Fila única id=1. Cambiar de modelo invalida los vectores y reindex-embeddings los recalcula.
+class EmbeddingState(Base):
+    __tablename__ = "embedding_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model: Mapped[str] = mapped_column(String)
+    dim: Mapped[int] = mapped_column(Integer)

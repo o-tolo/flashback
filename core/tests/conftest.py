@@ -6,7 +6,6 @@ from fastapi.testclient import TestClient
 from flashback_core.config import Settings
 from flashback_core.db import init_db
 from flashback_core.main import create_app
-from flashback_core.services.embeddings import DOCUMENT_PREFIX
 
 TOKENS = {
     "tok-admin": "admin",
@@ -23,7 +22,7 @@ class FakeEmbedder:
         self.up = False
         self.vectors: dict[str, list[float]] = {}
 
-    def embed(self, texts, prefix=DOCUMENT_PREFIX):
+    def embed(self, texts, kind="document"):
         if not self.up:
             return None
         out = []

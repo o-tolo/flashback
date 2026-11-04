@@ -6,6 +6,7 @@
 from sqlalchemy import select, text
 
 from ..models import Job, Question
+from .journal import estimate_tokens
 from .mcq import is_valid_mcq
 from .projection import document_questions
 from .stats import coverage
@@ -44,12 +45,14 @@ def generation_payload(session, document, chunk, settings):
             question = session.get(Question, question_id)
             if is_valid_mcq(question.payload, settings):
                 avoid.append(question.payload["statement"])
-    size = settings.generation_background_chars
-    # Limitamos cada vecino a size caracteres y eliminamos enunciados repetidos de avoid.
+    size = settings.generation_neighbor_chars
+    tokens = estimate_tokens(chunk.content)
+    target = max(1, min(settings.question_max_per_chunk, round(tokens / settings.question_tokens_per_q)))
     return {"heading_path": chunk.heading_path, "content": chunk.content, "language": document.language,
+            "part": 1, "parts": 1, "parent_intro": "",
             "background_before": current[position - 1].content[-size:] if position and size else "",
             "background_after": current[position + 1].content[:size] if position + 1 < len(current) and size else "",
-            "avoid": list(dict.fromkeys(avoid))}
+            "avoid": list(dict.fromkeys(avoid)), "target_count": target}
 
 
 ## @brief Encola hasta n fragmentos que necesitan más preguntas válidas.
@@ -69,12 +72,12 @@ def generate_more(session, document, settings, n):
     for chunk in chunks:
         if len(jobs) >= n:
             break
-        pending = session.scalar(select(Job.id).where(Job.type == "generate_chunk", Job.chunk_id == chunk.id,
+        pending = session.scalar(select(Job.id).where(Job.type == "generate_questions", Job.chunk_id == chunk.id,
                                   Job.invalidated_at.is_(None), Job.status.in_(["pending", "claimed"])).limit(1))
         if pending is not None:
             # Si ya hay un trabajo pending o claimed, pasamos al siguiente fragmento.
             continue
-        job = Job(type="generate_chunk", course_id=document.course_id, chunk_id=chunk.id,
+        job = Job(type="generate_questions", profile="generate", course_id=document.course_id, chunk_id=chunk.id,
                   payload=generation_payload(session, document, chunk, settings), priority=settings.priority_manual)
         session.add(job)
         session.flush()

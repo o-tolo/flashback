@@ -94,7 +94,7 @@ def test_generacion_manual_encola_con_prioridad(client, session, settings):
     enqueued = resp.json()["enqueued"]
     assert enqueued == doc["chunks"]
     jobs = session.scalars(select(Job)).all()
-    assert all(j.type == "generate_chunk" for j in jobs)
+    assert all(j.type == "generate_questions" for j in jobs)
     assert all(j.priority == settings.priority_manual for j in jobs)
     assert all("content" in j.payload and "language" in j.payload for j in jobs)
 

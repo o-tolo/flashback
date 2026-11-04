@@ -98,7 +98,7 @@ def test_unchanged_legacy_body_keeps_chunk_id_and_pending_job(client, session, s
     session.add(chunk)
     session.flush()
     question = Question(course_id=course["id"], chunk_id=chunk.id, payload=dict(PAYLOAD))
-    job = Job(type="generate_chunk", course_id=course["id"], chunk_id=chunk.id,
+    job = Job(type="generate_questions", profile="generate", course_id=course["id"], chunk_id=chunk.id,
               payload={"content": chunk.content, "heading_path": "Uno", "language": "es"})
     session.add_all([question, job])
     session.commit()
@@ -107,10 +107,16 @@ def test_unchanged_legacy_body_keeps_chunk_id_and_pending_job(client, session, s
     assert session.get(DocumentChunk, chunk.id).content == "Contenido estable."
     assert session.get(Question, question.id).status == "active"
     assert session.get(Job, job.id).invalidated_at is None
+    from flashback_core.models import QueueControl
+    session.add(QueueControl(id=1, mode="drain")); session.commit()
+    claimed = client.post("/jobs/claim", headers=headers("worker"), json={"worker_id": "w"}).json()["job"]
+    assert claimed["job_id"] == job.id and "journal" in claimed["input"]
+    question_out = {**PAYLOAD, "distractors": PAYLOAD["distractors"] + ["Lista", "Grafo"], "kind": "concept", "difficulty": 1}
     response = client.post(f"/jobs/{job.id}/result", headers=headers("worker"), json={
-        "worker_id": "w", "result": {"questions": [PAYLOAD]},
+        "worker_id": "w", "output": {"questions": [question_out], "skipped_reason": None, "journal_entry": "ok"},
     })
     assert response.status_code == 200, response.text
+    assert response.json()["status"] == "accepted"
 
 
 def test_unchanged_legacy_document_can_recover_lost_content(client, session, settings):

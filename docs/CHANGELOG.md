@@ -4,6 +4,27 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## H1 — Worker, cola, compuerta y diario (2026-11-04)
+
+**Hecho**
+- Core: compuerta de la cola (`paused`/`run_n`/`drain`/`window`, `QUEUE_DEFAULT_MODE=paused`); `claim` con motivo (`empty`, `gate_closed`, `window_closed`, `quota_done`) y `retry_after_s`; `heartbeat` con progreso y `cancel_requested`; `fail`; `release` sin gastar intento ni cuota; `result` con `journal_entry` obligatorio, validación por JSON Schema propio y rechazo 422 `invalid_output`. Formato de error único (C6). Administración en `/admin/queue`, `/admin/queue/stop-current`, `/admin/jobs`.
+- Tablas nuevas (migración `0002`): `generation_runs`, `queue_control`, `course_journal`, `course_journal_entries`, `embedding_state`; `jobs.profile/cancel_requested/progress`; `questions.run_id/origin`. Tipo `generate_chunk` → `generate_questions`; `journal_compact` compacta el diario al superar `JOURNAL_MAX_TOKENS` y el Core proyecta `output/scratchpad/course.md`.
+- Embeddings: interfaz con adaptadores `ollama` y `openai` (`EMBEDDING_API`), prefijos de tarea configurables.
+- `worker/` (`flashback_worker`): backend OpenAI-compatible en streaming (JSON schema obligatorio, `enable_thinking`, sin `max_tokens`), bucle con heartbeat, cancelación, presupuesto de contexto (`input_too_large`), validación con reintento, plantillas versionadas (`qg.generate@1`, `journal.compact@1`). El backend `codex_cli` queda como esqueleto para H7.
+- Verificación real con `llama-server` (RTX 3060): razonamiento activo + salida restringida por esquema funcionan a la vez sin tocar el contenedor (`docs/LLM.md`). Ciclo completo Core → Worker → LLM: 1 pregunta válida con `run_id` y entrada de diario; ~32 tok/s de salida (3 245 tokens en 102 s). «Detener trabajo actual» liberó el trabajo en 11 s (límite 2 × 15 s).
+- Pruebas: Core 290 (incluye humo de migraciones), Worker 8 (backend simulado: reintento de validación, cancelación, `length`, humo claim→result contra un Core en memoria).
+
+**Decisiones tomadas (Propuesto → a confirmar)**
+- `stop-current` pausa también la compuerta (`?pause=false` lo evita); si no, el Worker reclamaría el trabajo liberado de inmediato.
+- `drain` vuelve a `paused` cuando la cola queda vacía; `release` devuelve la cuota en `run_n`.
+- El `fail` reencola mientras queden intentos, salvo `input_too_large` (falla directo).
+- El modelo de embeddings se guarda en una tabla de estado única (`embedding_state`), no por vector; `reindex-embeddings` queda pendiente (no se usa hasta H2/H5).
+- Los trabajos `judge_*` y su arbitraje por banda desaparecen de la cola; los sustituye `verify_questions` en H2.
+- La línea base de velocidad (≈40 tok/s) sigue siendo la medida del usuario; aquí se midieron ~32 tok/s con un prompt corto.
+- `generation_runs.model` queda vacío si el perfil del Worker no declara `model`.
+
+**Dependencias nuevas:** `jsonschema` (Core y Worker): el Core valida siempre la salida contra el mismo esquema que entrega al Worker; `httpx` y `pyyaml` en el Worker (cliente HTTP en streaming y perfiles YAML).
+
 ## H0 — Línea base, limpieza y renombrado (2026-11-04)
 
 **Hecho**

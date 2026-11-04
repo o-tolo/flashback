@@ -99,7 +99,28 @@ class Settings(BaseSettings):
             raise ValueError("USER_TIMEZONE desconocida") from exc
         if not 0 <= self.fsrs_fast_ms <= self.fsrs_slow_ms:
             raise ValueError("se requiere 0 <= FSRS_FAST_MS <= FSRS_SLOW_MS")
+        if self.chunk_min_tokens >= self.chunk_max_tokens and self.chunk_min_tokens != 0:
+            raise ValueError("se requiere CHUNK_MIN_TOKENS < CHUNK_MAX_TOKENS")
+        if self.lease_minutes * 60 < 4 * self.queue_heartbeat_interval_s:
+            raise ValueError("LEASE_MINUTES debe ser mucho mayor que QUEUE_HEARTBEAT_INTERVAL_S")
+        if self.queue_default_mode not in ("paused", "run_n", "drain", "window"):
+            raise ValueError("QUEUE_DEFAULT_MODE desconocido")
+        if self.embedding_api not in ("ollama", "openai"):
+            raise ValueError("EMBEDDING_API debe ser ollama u openai")
         return self
+
+    ## @brief Modo inicial de la compuerta de la cola en una instalación nueva (N7).
+    queue_default_mode: str = "paused"
+    ## @brief Intervalo de heartbeat indicado al Worker; define la latencia máxima de una parada.
+    queue_heartbeat_interval_s: int = Field(default=15, ge=1, le=300)
+    ## @brief retry_after_s por defecto cuando claim no entrega trabajo.
+    queue_claim_retry_s: int = Field(default=20, ge=5, le=60)
+    ## @brief Guarda el texto completo del prompt en generation_runs cuando el Worker lo envía.
+    persist_prompt_text: bool = False
+    ## @brief Tamaño (tokens estimados) del diario de asignatura a partir del cual se lanza journal_compact (D19).
+    journal_max_tokens: int = Field(default=2000, ge=100)
+    ## @brief Reintentos locales del Worker tras un fallo de esquema (documentado aquí; lo aplica el Worker).
+    worker_validation_retries: int = Field(default=1, ge=0, le=5)
 
     ## @brief Activa la normalización del texto al calcular hashes de fragmentos.
     # @details Usa normalize_text para reconocer contenido equivalente al reingerir.
@@ -119,7 +140,12 @@ class Settings(BaseSettings):
 
     ## @brief Fija la URL del servicio de embeddings.
     # @details EmbeddingClient retira las barras finales y añade /api/embed.
-    embedding_base_url: str = "http://gpu-pc:11434"
+    embedding_base_url: str = "http://127.0.0.1:11434"
+    ## @brief Formato del servicio de embeddings: ollama (/api/embed) u openai (/v1/embeddings) (C3).
+    embedding_api: str = "ollama"
+    ## @brief Prefijos de tarea que algunos modelos exigen (consulta frente a documento); vacíos por defecto.
+    embedding_prefix_query: str = ""
+    embedding_prefix_document: str = ""
     ## @brief Selecciona el modelo remoto de embeddings.
     # @details Sus vectores deben ser compatibles con embedding_dim y los índices del almacén.
     embedding_model: str = "jina-embeddings-v5-text-small"
@@ -144,9 +170,14 @@ class Settings(BaseSettings):
     # @details Admite de 0 a 100; solo se buscan si existe un vector de origen y el límite es
     # distinto de cero.
     generation_avoid_similar: int = Field(default=10, ge=0, le=100)
-    ## @brief Limita los caracteres de contexto de cada fragmento vecino.
-    # @details Admite de 0 a 10000 por vecino anterior o posterior; cero omite ambos contextos.
-    generation_background_chars: int = Field(default=1200, ge=0, le=10000)
+    ## @brief Limita los caracteres de contexto de cada fragmento vecino (anterior y posterior).
+    generation_neighbor_chars: int = Field(default=1200, ge=0, le=10000)
+    ## @brief Limita los caracteres de la introducción del encabezado padre aportada como contexto.
+    generation_parent_intro_chars: int = Field(default=600, ge=0, le=10000)
+    ## @brief Tokens de fragmento por pregunta objetivo: target_count = clamp(round(tokens / valor), 1, máximo).
+    question_tokens_per_q: int = Field(default=150, ge=1)
+    ## @brief Techo de target_count por tanda de generación.
+    question_max_per_chunk: int = Field(default=5, ge=1, le=50)
     ## @brief Limita las preguntas pendientes por tanda de reintentos de vectorización.
     # @details Admite de 1 a 500 preguntas por lote, sin fijar un intervalo temporal.
     embedding_retry_batch: int = Field(default=100, ge=1, le=500)

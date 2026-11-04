@@ -497,7 +497,7 @@ def _restore_source_questions(session: Session, document: Document) -> None:
 def enqueue_generation(
     session: Session, document_ids: list[int], settings: Settings
 ) -> int:
-    """Confirmación manual por lote (decisión 9): encola un generate_chunk por
+    """Confirmación manual por lote (decisión 9): encola un generate_questions por
     fragmento sin trabajo pendiente/idéntico ya encolado."""
     from .generation import generation_payload
     begin_write(session)
@@ -513,7 +513,7 @@ def enqueue_generation(
             # Comprobamos si el fragmento ya tiene un generate_chunk pendiente o reclamado.
             already = session.execute(
                 select(Job).where(
-                    Job.type == "generate_chunk",
+                    Job.type == "generate_questions",
                     Job.chunk_id == chunk.id,
                     Job.status.in_(["pending", "claimed"]),
                 ).limit(1)
@@ -521,7 +521,8 @@ def enqueue_generation(
             if already is not None:
                 continue
             session.add(Job(
-                type="generate_chunk",
+                type="generate_questions",
+                profile="generate",
                 course_id=document.course_id,
                 chunk_id=chunk.id,
                 payload=generation_payload(session, document, chunk, settings),

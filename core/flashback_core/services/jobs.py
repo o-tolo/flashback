@@ -1,136 +1,185 @@
-## @file jobs.py
-# @brief Cola pull atómica con leases renovables y aceptación idempotente de resultados tardíos.
+"""Cola pull con compuerta y leases (D13, D14, N7).
 
-"""Cola pull con contratos temporales (decisiones 13 y 14).
-
-- Claim atómico: una sola sentencia UPDATE...WHERE id=(SELECT...)RETURNING.
-- Leases caducados vuelven a `pending` al procesarse el siguiente claim;
-  si agotaron intentos pasan a `failed`.
-- Resultado tardío se acepta si el trabajo no está ya `done`.
-- `release` devuelve a `pending` sin consumir intento.
+- Claim atómico: una sola sentencia UPDATE ... WHERE id=(SELECT ...) RETURNING.
+- La compuerta (QueueControl) decide si `claim` entrega trabajo: pausada,
+  ejecutar N, vaciar o ventana horaria. El Core nunca llama al Worker: su único
+  canal de control es la respuesta a `claim` y a `heartbeat` (cancel_requested).
+- Leases caducados vuelven a `pending` en el siguiente claim; sin intentos, `failed`.
+- Un resultado tardío se acepta mientras el trabajo no esté `done`.
+- `release` devuelve a `pending` sin consumir intento (respuesta a la cancelación).
 """
 
-from datetime import timedelta
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..models import Job, utcnow
+from ..db import begin_write
+from ..models import QUEUE_MODES, Job, QueueControl, utcnow
 
 
-## @brief Recupera reservas caducadas cuando se intenta obtener trabajo nuevo.
-# @details Marca failed las reservas caducadas que agotaron job_max_attempts y devuelve las demás a pending.
-# @param session Sesión donde se actualizan los trabajos caducados.
-# @param settings Máximo de intentos permitidos al recuperar una reserva.
-# @note No crea temporizadores ni procesos de fondo; claim invoca esta recuperación.
+def get_control(session: Session, settings: Settings) -> QueueControl:
+    control = session.get(QueueControl, 1)
+    if control is None:
+        control = QueueControl(id=1, mode=settings.queue_default_mode, remaining=0)
+        session.add(control)
+        session.flush()
+    return control
+
+
+def set_control(session: Session, settings: Settings, mode: str, remaining: int = 0,
+                window_start: str | None = None, window_end: str | None = None) -> QueueControl:
+    if mode not in QUEUE_MODES:
+        raise ValueError(f"modo de compuerta desconocido: {mode}")
+    if mode == "run_n" and remaining < 1:
+        raise ValueError("run_n exige remaining >= 1")
+    if mode == "window":
+        for value in (window_start, window_end):
+            _parse_hhmm(value)
+    control = get_control(session, settings)
+    control.mode, control.remaining = mode, remaining if mode == "run_n" else 0
+    control.window_start, control.window_end = (window_start, window_end) if mode == "window" else (None, None)
+    return control
+
+
+def _parse_hhmm(value: str | None) -> time:
+    try:
+        hour, minute = (value or "").split(":")
+        return time(int(hour), int(minute))
+    except (ValueError, TypeError) as exc:
+        raise ValueError("la ventana usa el formato HH:MM") from exc
+
+
+def gate_reason(control: QueueControl, settings: Settings, now: datetime | None = None) -> str | None:
+    """None si la compuerta está abierta; si no, el motivo que verá el Worker."""
+    if control.mode == "paused":
+        return "gate_closed"
+    if control.mode == "run_n":
+        return None if control.remaining > 0 else "quota_done"
+    if control.mode == "window":
+        local = (now or utcnow()).replace(tzinfo=ZoneInfo("UTC")).astimezone(ZoneInfo(settings.user_timezone)).time()
+        start, end = _parse_hhmm(control.window_start), _parse_hhmm(control.window_end)
+        inside = start <= local < end if start <= end else (local >= start or local < end)
+        return None if inside else "window_closed"
+    return None  # drain
+
+
 def requeue_expired(session: Session, settings: Settings) -> None:
-    # Comprobamos qué reservas han vencido y marcamos failed las que agotaron sus intentos.
     now = utcnow()
-    session.execute(
-        text(
-            "UPDATE jobs SET status='failed', error='max intentos agotados' "
-            "WHERE status='claimed' AND lease_expires_at < :now "
-            "AND attempts >= :max_attempts"
-        ),
-        {"now": now, "max_attempts": settings.job_max_attempts},
-    )
-    session.execute(
-        text(
-            "UPDATE jobs SET status='pending', claimed_by=NULL, lease_expires_at=NULL "
-            "WHERE status='claimed' AND lease_expires_at < :now "
-            "AND attempts < :max_attempts"
-        ),
-        {"now": now, "max_attempts": settings.job_max_attempts},
-    )
+    session.execute(text(
+        "UPDATE jobs SET status='failed', error='max intentos agotados', cancel_requested=0, progress=NULL "
+        "WHERE status='claimed' AND lease_expires_at < :now AND attempts >= :max"),
+        {"now": now, "max": settings.job_max_attempts})
+    session.execute(text(
+        "UPDATE jobs SET status='pending', claimed_by=NULL, lease_expires_at=NULL, cancel_requested=0, progress=NULL "
+        "WHERE status='claimed' AND lease_expires_at < :now AND attempts < :max"),
+        {"now": now, "max": settings.job_max_attempts})
 
 
-## @brief Reserva un trabajo pendiente de forma atómica para un worker.
-# @details Recupera leases vencidos, reserva el primer pending por prioridad y antigüedad e incrementa
-# attempts. Confirma la reserva antes de devolver el trabajo.
-# @param session Sesión que reserva y confirma el trabajo.
-# @param worker_id Identidad textual del worker que reclama, renueva, libera o entrega el trabajo.
-# @param settings Duración del lease y máximo de intentos.
-# @return Job reservado o None si no hay pendientes.
-def claim(session: Session, worker_id: str, settings: Settings) -> Job | None:
-    # Reservamos una fila con UPDATE RETURNING, por prioridad y antigüedad.
+def claim(session: Session, worker_id: str, settings: Settings,
+          profiles: list[str] | None = None, job_types: list[str] | None = None
+          ) -> tuple[Job | None, str | None]:
+    """Devuelve (trabajo, None) o (None, motivo) con motivo en empty|gate_closed|window_closed|quota_done."""
+    begin_write(session)
     requeue_expired(session, settings)
-    now = utcnow()
-    row = session.execute(
-        text(
-            "UPDATE jobs SET status='claimed', claimed_by=:worker, "
-            "lease_expires_at=:expires, attempts=attempts+1 "
-            "WHERE id = ("
-            "  SELECT id FROM jobs WHERE status='pending' "
-            "  ORDER BY priority DESC, created_at ASC LIMIT 1"
-            ") RETURNING id"
-        ),
-        {
-            "worker": worker_id,
-            "expires": now + timedelta(minutes=settings.lease_minutes),
-        },
-    ).fetchone()
-    if row is None:
+    control = get_control(session, settings)
+    reason = gate_reason(control, settings)
+    if reason is not None:
         session.commit()
-        return None
+        return None, reason
+    clauses, params = ["status='pending'"], {"worker": worker_id,
+        "expires": utcnow() + timedelta(minutes=settings.lease_minutes)}
+    if profiles is not None:
+        names = {f"p{i}": value for i, value in enumerate(profiles)}
+        clauses.append("profile IN (" + ",".join(f":{k}" for k in names) + ")") if names else clauses.append("0")
+        params.update(names)
+    if job_types is not None:
+        names = {f"t{i}": value for i, value in enumerate(job_types)}
+        clauses.append("type IN (" + ",".join(f":{k}" for k in names) + ")") if names else clauses.append("0")
+        params.update(names)
+    row = session.execute(text(
+        "UPDATE jobs SET status='claimed', claimed_by=:worker, lease_expires_at=:expires, "
+        "attempts=attempts+1, cancel_requested=0, progress=NULL "
+        f"WHERE id = (SELECT id FROM jobs WHERE {' AND '.join(clauses)} "
+        "ORDER BY priority DESC, created_at ASC, id ASC LIMIT 1) RETURNING id"), params).fetchone()
+    if row is None:
+        if control.mode == "drain" and not session.scalar(select(Job.id).where(
+                Job.status.in_(["pending", "claimed"])).limit(1)):
+            control.mode = "paused"  # «vaciar» termina cuando no queda trabajo
+        session.commit()
+        return None, "empty"
+    if control.mode == "run_n":
+        control.remaining -= 1
     job = session.get(Job, row[0])
     session.commit()
-    return job
+    return job, None
 
 
-## @brief Renueva el lease de un trabajo que sigue reservado por su dueño.
-# @details Comprueba status=claimed y coincidencia de worker_id; después confirma el nuevo vencimiento.
-# @param session Sesión para comprobar el dueño y confirmar el nuevo lease.
-# @param job_id Identificador entero del trabajo almacenado en la cola.
-# @param worker_id Identidad textual del worker que reclama, renueva, libera o entrega el trabajo.
-# @param settings Duración en minutos que se añade al lease.
-# @return Job con nuevo vencimiento confirmado, o None si no procede.
-def heartbeat(session: Session, job_id: int, worker_id: str, settings: Settings) -> Job | None:
-    """Renueva lease solo si claimed_by coincide. None si no procede."""
+def heartbeat(session: Session, job_id: int, worker_id: str, settings: Settings,
+              progress: dict | None = None) -> Job | None:
+    """Renueva el lease y guarda el progreso; None si el trabajo no es de este worker."""
     job = session.get(Job, job_id)
     if job is None or job.status != "claimed" or job.claimed_by != worker_id:
         return None
     job.lease_expires_at = utcnow() + timedelta(minutes=settings.lease_minutes)
+    if progress is not None:
+        job.progress = {**progress, "at": utcnow().isoformat()}
     session.commit()
     return job
 
 
-## @brief Devuelve voluntariamente un trabajo a la cola sin consumir un intento.
-# @details Comprueba el dueño, vuelve a pending y resta un intento sin bajar de cero.
-# @param session Sesión donde se devuelve el trabajo a pending.
-# @param job_id Identificador entero del trabajo almacenado en la cola.
-# @param worker_id Identidad textual del worker que reclama, renueva, libera o entrega el trabajo.
-# @return Job liberado o None si la reserva no pertenece al worker.
-def release(session: Session, job_id: int, worker_id: str) -> Job | None:
+def release(session: Session, job_id: int, worker_id: str, settings: Settings) -> Job | None:
     """Liberación voluntaria: vuelve a pending SIN consumir intento."""
+    begin_write(session)
     job = session.get(Job, job_id)
     if job is None or job.status != "claimed" or job.claimed_by != worker_id:
+        session.rollback()
         return None
-    job.status = "pending"
-    # Borramos la reserva y devolvemos el intento consumido al reclamar.
-    job.claimed_by = None
-    job.lease_expires_at = None
+    job.status, job.claimed_by, job.lease_expires_at = "pending", None, None
     job.attempts = max(0, job.attempts - 1)
+    job.cancel_requested, job.progress = False, None
+    control = get_control(session, settings)
+    if control.mode == "run_n":
+        control.remaining += 1  # un trabajo liberado no gasta cuota
     session.commit()
     return job
 
 
-## @brief Marca un trabajo como completado después de aplicar un resultado válido.
-# @details Marca done, guarda worker_id y borra error y lease. El llamador valida el resultado y confirma sus
-# efectos.
-# @param session Sesión donde se marca el trabajo como done junto con sus resultados.
-# @param job_id Identificador entero del trabajo almacenado en la cola.
-# @param worker_id Identidad textual del worker que reclama, renueva, libera o entrega el trabajo.
-# @return Job actualizado, o None si no existe o ya está done.
-# @note La validación del origen y contenido pertenece a process_result y a la ruta HTTP.
+def fail(session: Session, job_id: int, worker_id: str, settings: Settings, *,
+         error_kind: str, message: str) -> Job | None:
+    """Error del Worker: el intento ya se consumió al reclamar; reencola si quedan intentos."""
+    begin_write(session)
+    job = session.get(Job, job_id)
+    if job is None or job.status != "claimed" or job.claimed_by != worker_id:
+        session.rollback()
+        return None
+    job.error = f"{error_kind}: {message}"[:2000]
+    job.cancel_requested, job.progress, job.lease_expires_at = False, None, None
+    if error_kind == "input_too_large" or job.attempts >= settings.job_max_attempts:
+        job.status = "failed"
+    else:
+        job.status, job.claimed_by = "pending", None
+    session.commit()
+    return job
+
+
 def accept_result(session: Session, job_id: int, worker_id: str) -> Job | None:
     """Marca done aunque el lease haya caducado; None si ya estaba done (no-op)."""
     job = session.get(Job, job_id)
-    # Registramos el worker que entregó el resultado y dejamos el commit al pipeline.
     if job is None or job.status == "done":
         return None
-    job.status = "done"
-    job.error = None
-    job.claimed_by = worker_id
-    job.lease_expires_at = None
+    job.status, job.error, job.claimed_by = "done", None, worker_id
+    job.lease_expires_at, job.cancel_requested, job.progress = None, False, None
     return job
+
+
+def stop_current(session: Session, settings: Settings, pause: bool = True) -> int:
+    """«Detener trabajo actual»: pide cancelar los claimed; el Worker lo sabrá en su próximo heartbeat."""
+    begin_write(session)
+    count = session.execute(text("UPDATE jobs SET cancel_requested=1 WHERE status='claimed'")).rowcount
+    if pause:
+        get_control(session, settings).mode = "paused"
+    session.commit()
+    return count

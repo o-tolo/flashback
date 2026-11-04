@@ -1,0 +1,16 @@
+"""Construcción de backends para los perfiles con manejador en H1."""
+from .backends.openai_chat import OpenAIChatBackend
+
+JOB_PROFILES = {"generate_questions": "generate", "journal_compact": "build"}
+
+
+def build_backends(profiles):
+    result = {}
+    for name in set(JOB_PROFILES.values()) & profiles.keys():
+        spec = profiles[name]
+        config = spec["backend_config"]
+        if config.get("type") != "openai_chat":
+            raise ValueError(f"Backend no admitido para {name}: {config.get('type')}")
+        result[name] = OpenAIChatBackend(spec.get("base_url", config.get("base_url", "http://127.0.0.1:8080/v1")),
+                                         spec.get("model", config.get("model", "")))
+    return result

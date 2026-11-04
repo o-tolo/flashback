@@ -60,11 +60,15 @@ def validate_mcq(item: object, settings: Settings) -> dict:
     explanation = item.get("explanation", "")
     if not isinstance(explanation, str):
         raise MCQValidationError("explanation debe ser una cadena")
-    return {
+    payload = {
         "statement": item["statement"].strip(), "answer": item["answer"].strip(),
         "distractors": [value.strip() for value in distractors][:settings.distractors_stored],
         "explanation": explanation.strip(),
     }
+    for key in ("kind", "difficulty"):  # metadatos para estadísticas; la app no los usa
+        if key in item:
+            payload[key] = item[key]
+    return payload
 
 
 ## @brief Consulta repasabilidad del payload sin editar datos antiguos ni lanzar por su invalidez.

@@ -1,4 +1,4 @@
-"""La migración inicial crea una base limpia lista para usar."""
+"""Las migraciones crean una base limpia equivalente a los modelos."""
 
 from pathlib import Path
 
@@ -7,9 +7,10 @@ from alembic.config import Config
 from sqlalchemy import inspect, text
 
 from flashback_core.db import make_engine
+from flashback_core.models import Base
 
 
-def test_upgrade_from_empty_creates_schema_triggers_and_seed(settings, monkeypatch):
+def test_upgrade_from_empty_matches_models_and_seeds(settings, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(settings.data_dir))
     root = Path(__file__).resolve().parents[1]
     config = Config(str(root / "alembic.ini"))
@@ -17,13 +18,15 @@ def test_upgrade_from_empty_creates_schema_triggers_and_seed(settings, monkeypat
     command.upgrade(config, "head")
     engine = make_engine(settings)
     try:
-        tables = set(inspect(engine).get_table_names())
-        assert {"courses", "documents", "document_chunks", "questions", "question_states",
-                "review_logs", "jobs", "sync_changes", "sync_meta", "vec_chunks", "vec_questions"} <= tables
-        assert "review_replay_bases" not in tables and "generated_artifacts" not in tables
+        inspector = inspect(engine)
+        tables = set(inspector.get_table_names())
+        for name, table in Base.metadata.tables.items():
+            assert name in tables, f"falta la tabla {name}"
+            actual = {c["name"] for c in inspector.get_columns(name)}
+            assert {c.name for c in table.columns} == actual, f"columnas distintas en {name}"
+        assert {"vec_chunks", "vec_questions"} <= tables
         with engine.connect() as conn:
             assert conn.execute(text("SELECT name FROM review_groups WHERE id=1")).scalar() == "General"
-            assert conn.execute(text("SELECT COUNT(*) FROM sync_meta")).scalar() == 1
             triggers = {r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='trigger'"))}
         assert "flashback_sync_questions_insert" in triggers
     finally:

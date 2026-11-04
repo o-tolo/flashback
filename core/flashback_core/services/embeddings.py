@@ -1,65 +1,73 @@
-## @file embeddings.py
-# @brief Adaptador HTTP remoto de embeddings que permite operar con el servicio apagado.
+"""Embeddings como servicio HTTP local y diferible (D20, N26, C3).
 
-"""Embeddings como servicio HTTP remoto y diferible (decisión 20).
-
-El Core nunca carga modelos: solo llama a EMBEDDING_BASE_URL (API Ollama).
-Si el servicio no responde, devuelve None y la vectorización queda pendiente
-(`embedded_at` NULL); un reintento perezoso la completa cuando vuelva.
-Prefijos del adaptador text-matching del modelo: `Document:` para pasajes y
-dedup (similitud simétrica), `Query:` para la futura búsqueda semántica.
+El Core nunca carga modelos: llama a un servidor local junto a él (Ollama o
+`llama-server --embedding` en CPU). `EmbeddingBackend.embed(textos) -> vectores`
+es la interfaz; un adaptador traduce al formato elegido en EMBEDDING_API.
+Si el servicio no responde devuelve None y la vectorización queda pendiente
+(`embedded_at` NULL); la recepción de resultados nunca se bloquea por ello.
+Los embeddings solo proponen candidatos (dedup, búsqueda en referencias): nunca
+deciden por sí solos.
 """
 
-import httpx
 import math
+from typing import Protocol
+
+import httpx
 
 from ..config import Settings
 
-## @brief Prefijo Document: utilizado por el adaptador del modelo para textos y comparación simétrica.
-DOCUMENT_PREFIX = "Document: "
-## @brief Prefijo Query: reservado para entradas de búsqueda semántica compatibles con el modelo remoto.
-QUERY_PREFIX = "Query: "
+
+class EmbeddingBackend(Protocol):
+    def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
-## @brief Cliente de embeddings sin inferencia local.
-# @details Solicita vectores por HTTP y devuelve None si el servicio falla o responde con datos inválidos.
+class OllamaBackend:
+    """Formato Ollama: POST /api/embed {model, input} → {embeddings}."""
+
+    def __init__(self, base_url: str, model: str, timeout: float):
+        self.url, self.model, self.timeout = f"{base_url.rstrip('/')}/api/embed", model, timeout
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        resp = httpx.post(self.url, json={"model": self.model, "input": texts}, timeout=self.timeout)
+        resp.raise_for_status()
+        return resp.json()["embeddings"]
+
+
+class OpenAIBackend:
+    """Formato OpenAI: POST /v1/embeddings {model, input} → {data:[{index, embedding}]}."""
+
+    def __init__(self, base_url: str, model: str, timeout: float):
+        base = base_url.rstrip("/")
+        self.url = f"{base}/embeddings" if base.endswith("/v1") else f"{base}/v1/embeddings"
+        self.model, self.timeout = model, timeout
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        resp = httpx.post(self.url, json={"model": self.model, "input": texts}, timeout=self.timeout)
+        resp.raise_for_status()
+        data = sorted(resp.json()["data"], key=lambda row: row["index"])
+        return [row["embedding"] for row in data]
+
+
+BACKENDS = {"ollama": OllamaBackend, "openai": OpenAIBackend}
+
+
 class EmbeddingClient:
-    ## @brief Conserva la dirección, modelo, timeout y dimensión del servicio remoto.
-    # @details Guarda URL, modelo, timeout y dimensión a partir de settings.
-    # @param self Instancia de EmbeddingClient.
-    # @param settings Configuración de los límites y servicios que utiliza esta operación.
-    def __init__(self, settings: Settings):
-        ## @brief URL normalizada del servicio remoto; embed añade /api/embed para cada lote.
-        self.base_url = settings.embedding_base_url.rstrip("/")
-        ## @brief Identificador del modelo remoto que debe producir vectores compatibles con los persistidos.
-        self.model = settings.embedding_model
-        ## @brief Timeout HTTP en segundos; una espera agotada devuelve None para diferir la vectorización.
-        self.timeout = settings.embedding_timeout_s
-        ## @brief Dimensión esperada de todos los vectores del lote, igual a la configurada al crear vec0.
-        self.dim = settings.embedding_dim
+    """Fachada: aplica prefijos de tarea, valida dimensión y convierte los fallos en None."""
 
-    ## @brief Solicita un vector por texto con el contrato HTTP de /api/embed.
-    # @details Añade prefix a cada texto y envía el lote a /api/embed. Valida cantidad, dimensión y
-    # componentes finitos; el vector nulo se rechaza para comparar por coseno.
-    # @param self Instancia de EmbeddingClient.
-    # @param texts Textos que deben vectorizarse en una única petición remota.
-    # @param prefix Prefijo semántico del modelo: DOCUMENT_PREFIX para pasajes y dedup, QUERY_PREFIX para
-    # consultas.
-    # @return Lista de vectores en el mismo orden que texts, [] para lote vacío o None si deben diferirse.
-    # @note No convierte indisponibilidad de la GPU en un error obligatorio del flujo de repaso.
-    def embed(self, texts: list[str], prefix: str = DOCUMENT_PREFIX) -> list[list[float]] | None:
+    def __init__(self, settings: Settings, backend: EmbeddingBackend | None = None):
+        self.model = settings.embedding_model
+        self.dim = settings.embedding_dim
+        self.prefixes = {"document": settings.embedding_prefix_document, "query": settings.embedding_prefix_query}
+        self.backend = backend or BACKENDS[settings.embedding_api](
+            settings.embedding_base_url, settings.embedding_model, settings.embedding_timeout_s)
+
+    def embed(self, texts: list[str], kind: str = "document") -> list[list[float]] | None:
         """None si el servicio está apagado o responde mal: vectorización diferida."""
         if not texts:
             return []
+        prefix = self.prefixes[kind]
         try:
-            resp = httpx.post(
-                f"{self.base_url}/api/embed",
-                json={"model": self.model, "input": [prefix + t for t in texts]},
-                timeout=self.timeout,
-            )
-            resp.raise_for_status()
-            vectors = resp.json()["embeddings"]
-            # Comprobamos la cantidad y dimensión de los vectores antes de devolverlos.
+            vectors = self.backend.embed([prefix + t for t in texts])
             if not isinstance(vectors, list) or len(vectors) != len(texts):
                 return None
             for vector in vectors:

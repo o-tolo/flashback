@@ -1,180 +1,187 @@
-## @file jobs.py
-# @brief Contrato HTTP Core–Worker para claim, heartbeat, release y entrega de resultados.
+"""Contrato Core ↔ Worker (C1): claim, heartbeat, release, fail, result.
 
-"""Contrato Core ↔ Worker (sección 1.6): claim, heartbeat, release, result."""
+El Worker es el único que inicia la comunicación (pull). El Core solo puede
+influir en él con la respuesta a `claim` (compuerta cerrada) y a `heartbeat`
+(`cancel_requested`).
+"""
 
-from fastapi import APIRouter, Depends, HTTPException
+import time
+
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..config import Settings
+from ..db import begin_write
 from ..deps import get_embedder, get_session, get_settings
-from ..models import Job, utcnow
+from ..errors import ApiError
+from ..models import Course, Job, utcnow
 from ..security import require_role
 from ..services import jobs as job_service
 from ..services.embeddings import EmbeddingClient
-from ..services.results import ResultConflictError, ResultValidationError, process_result
+from ..services.journal import add_entry, journal_text, project_journal
+from ..services.results import (ResultConflictError, ResultValidationError, process_result, validate_output)
+from ..services.runs import record_run
+from ..services.schemas import output_schema
 
-## @brief Router /jobs permitido a worker y admin; concentra el contrato pull sin exponer operaciones de
-# catálogo.
-router = APIRouter(
-    prefix="/jobs", tags=["jobs"], dependencies=[Depends(require_role("worker"))]
-)
+router = APIRouter(prefix="/jobs", tags=["jobs"], dependencies=[Depends(require_role("worker"))])
+
+WorkerId = Field(min_length=1, max_length=120, pattern=r"\S")
 
 
-## @brief Identifica al worker que reclama trabajo.
-# @details worker_id identifica al dueño de la reserva y debe contener texto entre 1 y 120 caracteres.
 class ClaimRequest(BaseModel):
-    ## @brief Identificador de 1–120 caracteres con contenido no vacío, que quedará registrado como dueño del
-    # claim.
-    worker_id: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    worker_id: str = WorkerId
+    profiles: list[str] | None = Field(default=None, max_length=10)
+    job_types: list[str] | None = Field(default=None, max_length=30)
+    capabilities: dict = Field(default_factory=dict)
 
 
-## @brief Identifica al dueño al renovar o liberar una reserva.
-# @details worker_id debe coincidir con el dueño guardado para renovar o liberar el trabajo.
+class Progress(BaseModel):
+    phase: str = Field(default="", max_length=60)
+    tokens_generated: int = Field(default=0, ge=0)
+    tokens_per_s: float = Field(default=0.0, ge=0)
+
+
+class HeartbeatRequest(BaseModel):
+    worker_id: str = WorkerId
+    progress: Progress | None = None
+
+
 class WorkerRequest(BaseModel):
-    ## @brief Worker que debe coincidir con claimed_by para heartbeat o release.
-    worker_id: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    worker_id: str = WorkerId
 
 
-## @brief Transporta la identidad del autor y el resultado específico del trabajo.
-# @details Incluye worker_id y result; el pipeline valida result según el tipo de trabajo.
+class FailRequest(BaseModel):
+    worker_id: str = WorkerId
+    error_kind: str = Field(min_length=1, max_length=60)
+    message: str = Field(default="", max_length=4000)
+    retryable: bool = True
+    run: dict | None = None
+
+
 class ResultRequest(BaseModel):
-    ## @brief Worker que entrega el resultado y queda registrado al marcar done, aunque el lease haya vencido.
-    worker_id: str = Field(min_length=1, max_length=120, pattern=r"\S")
-    ## @brief Objeto JSON: preguntas, veredicto o Markdown según el tipo de trabajo persistido.
-    result: dict
+    worker_id: str = WorkerId
+    output: dict
+    run: dict | None = None
 
 
-## @brief Construye el snapshot de trabajo que recibe el worker.
-# @details Incluye payload, prioridad, intentos y vencimiento. Conserva la fecha UTC sin offset del contrato
-# worker.
-# @param job Trabajo reservado que se envía al worker.
-# @return Diccionario del contrato worker, sin campos internos de error o auditoría.
-def serialize_job(job: Job) -> dict:
+def _iso(value) -> str | None:
+    return value.isoformat() + "Z" if value else None
+
+
+def serialize_job(session: Session, job: Job, settings: Settings) -> dict:
+    data = dict(job.payload)
+    if job.type != "journal_compact":
+        data["journal"] = journal_text(session, job.course_id)
     return {
-        "id": job.id,
-        "type": job.type,
-        "course_id": job.course_id,
-        "chunk_id": job.chunk_id,
-        "payload": job.payload,
-        "priority": job.priority,
-        "attempts": job.attempts,
-        "lease_expires_at": job.lease_expires_at.isoformat()
-        if job.lease_expires_at
-        else None,
+        "job_id": job.id, "type": job.type, "profile": job.profile, "attempt": job.attempts,
+        "course_id": job.course_id, "chunk_id": job.chunk_id,
+        "lease_expires_at": _iso(job.lease_expires_at),
+        "heartbeat_interval_s": settings.queue_heartbeat_interval_s,
+        "input": data, "output_schema": output_schema(job.type, job.payload, settings),
     }
 
 
-## @brief Entrega y reserva el siguiente trabajo disponible para el worker.
-# @details Solicita la siguiente reserva al servicio de cola; si no hay pendientes, devuelve job=null.
-# @param body worker_id que recibirá la reserva.
-# @param session Sesión con la que el servicio reserva y confirma el trabajo.
-# @param settings Duración del lease y máximo de intentos.
-# @return Objeto job con snapshot reservado, o job=null si la cola no tiene pendientes.
+def _touch(request: Request, worker_id: str, **extra) -> None:
+    contacts = request.app.state.worker_contacts
+    contacts[worker_id] = {**contacts.get(worker_id, {}), "at": time.time(), **extra}
+
+
+def _lease_lost(job_id: int) -> ApiError:
+    return ApiError(409, "lease_lost", "trabajo no reclamado por este worker o inexistente", {"job_id": job_id})
+
+
 @router.post("/claim")
-def claim(
-    body: ClaimRequest,
-    session: Session = Depends(get_session),
-    settings: Settings = Depends(get_settings),
-):
-    job = job_service.claim(session, body.worker_id, settings)
+def claim(body: ClaimRequest, request: Request, session: Session = Depends(get_session),
+          settings: Settings = Depends(get_settings)):
+    _touch(request, body.worker_id, profiles=body.profiles, capabilities=body.capabilities)
+    job, reason = job_service.claim(session, body.worker_id, settings, body.profiles, body.job_types)
     if job is None:
-        return {"job": None}
-    return {"job": serialize_job(job)}
+        return {"job": None, "reason": reason, "retry_after_s": settings.queue_claim_retry_s}
+    return {"job": serialize_job(session, job, settings), "reason": None, "retry_after_s": 0}
 
 
-## @brief Renueva la reserva de un trabajo que sigue perteneciendo al worker.
-# @details Renueva el trabajo si sigue claimed por el worker indicado.
-# @param job_id Identificador entero del trabajo almacenado en la cola.
-# @param body worker_id que solicita la renovación.
-# @param session Sesión para comprobar y renovar la reserva del worker.
-# @param settings Minutos que se añaden al vencimiento.
-# @return Objeto lease_expires_at en el formato histórico del worker.
-# @exception HTTPException 409 si no existe una reserva compatible con ese worker.
 @router.post("/{job_id}/heartbeat")
-def heartbeat(
-    job_id: int,
-    body: WorkerRequest,
-    session: Session = Depends(get_session),
-    settings: Settings = Depends(get_settings),
-):
-    job = job_service.heartbeat(session, job_id, body.worker_id, settings)
+def heartbeat(job_id: int, body: HeartbeatRequest, request: Request, session: Session = Depends(get_session),
+              settings: Settings = Depends(get_settings)):
+    _touch(request, body.worker_id)
+    job = job_service.heartbeat(session, job_id, body.worker_id, settings,
+                                body.progress.model_dump() if body.progress else None)
     if job is None:
-        raise HTTPException(409, "trabajo no reclamado por este worker o inexistente")
-    return {"lease_expires_at": job.lease_expires_at.isoformat()}
+        raise _lease_lost(job_id)
+    return {"lease_expires_at": _iso(job.lease_expires_at), "cancel_requested": bool(job.cancel_requested)}
 
 
-## @brief Devuelve un trabajo reservado a pending sin consumir un intento.
-# @details Libera el trabajo del worker indicado y devuelve el intento consumido al reclamar.
-# @param job_id Identificador entero del trabajo almacenado en la cola.
-# @param body worker_id que devuelve su reserva.
-# @param session Sesión para devolver a pending el trabajo reservado.
-# @return Objeto status y attempts después de liberar.
-# @exception HTTPException 409 si el trabajo no está reservado por ese worker.
 @router.post("/{job_id}/release")
-def release(
-    job_id: int,
-    body: WorkerRequest,
-    session: Session = Depends(get_session),
-):
-    job = job_service.release(session, job_id, body.worker_id)
+def release(job_id: int, body: WorkerRequest, session: Session = Depends(get_session),
+            settings: Settings = Depends(get_settings)):
+    job = job_service.release(session, job_id, body.worker_id, settings)
     if job is None:
-        raise HTTPException(409, "trabajo no reclamado por este worker o inexistente")
+        raise _lease_lost(job_id)
     return {"status": job.status, "attempts": job.attempts}
 
 
-## @brief Valida y aplica el resultado de un worker dentro de una única escritura.
-# @details Comprueba el trabajo y aplica su resultado. Los conflictos invalidan el job; un contenido inválido
-# queda como failed y admite corrección.
-# @param job_id Identificador entero del trabajo almacenado en la cola.
-# @param body worker_id y resultado JSON que se quiere aplicar.
-# @param session Sesión que confirma o revierte el resultado y los cambios del job.
-# @param settings Límites de contenido, bandas de dedup y rutas de proyección.
-# @param embedder Adaptador remoto de embeddings; devuelve None cuando la vectorización debe aplazarse.
-# @return Objeto status=done con outcome del pipeline, o status=already_done.
-# @exception HTTPException 404 si el trabajo no existe.
-# @exception HTTPException 409 si el origen o snapshot ya no pueden aplicarse.
-# @exception HTTPException 422 si el contenido incumple el contrato del tipo de trabajo.
-# @note Un lease tardío se acepta si el resultado sigue siendo válido; el commit confirma conjuntamente
-# efectos y job done.
+@router.post("/{job_id}/fail")
+def fail(job_id: int, body: FailRequest, session: Session = Depends(get_session),
+         settings: Settings = Depends(get_settings)):
+    begin_write(session)
+    job = session.get(Job, job_id)
+    if job is None or job.status != "claimed" or job.claimed_by != body.worker_id:
+        session.rollback()
+        raise _lease_lost(job_id)
+    outcome = "invalid" if body.error_kind == "invalid_output" else (
+        "cancelled" if body.error_kind == "cancelled" else "error")
+    record_run(session, job, body.run, outcome, settings, error=f"{body.error_kind}: {body.message}"[:2000])
+    session.commit()
+    job = job_service.fail(session, job_id, body.worker_id, settings,
+                           error_kind=body.error_kind, message=body.message)
+    return {"status": job.status, "attempts": job.attempts, "retryable": body.retryable}
+
+
 @router.post("/{job_id}/result")
-def result(
-    job_id: int,
-    body: ResultRequest,
-    session: Session = Depends(get_session),
-    settings: Settings = Depends(get_settings),
-    embedder: EmbeddingClient = Depends(get_embedder),
-):
-    # Reservamos la escritura para aplicar el resultado y marcar done en la misma transacción.
-    session.execute(text("BEGIN IMMEDIATE"))
+def result(job_id: int, body: ResultRequest, request: Request, session: Session = Depends(get_session),
+           settings: Settings = Depends(get_settings), embedder: EmbeddingClient = Depends(get_embedder)):
+    _touch(request, body.worker_id)
+    begin_write(session)
     job = session.get(Job, job_id)
     if job is None:
-        raise HTTPException(404, "trabajo inexistente")
+        session.rollback()
+        raise ApiError(404, "job_not_found", "trabajo inexistente", {"job_id": job_id})
     if job.status == "done":
-        return {"status": "already_done"}  # resultado tardío duplicado: no-op
+        session.rollback()
+        return {"status": "accepted", "duplicate": True}
     if job.invalidated_at is not None:
-        raise HTTPException(409, "origen del trabajo retirado o modificado; resultado no aplicable")
+        session.rollback()
+        raise ApiError(409, "job_invalidated", "origen del trabajo retirado o modificado; resultado no aplicable")
+    errors = validate_output(job, body.output, settings)
+    if errors:
+        return _reject(session, job, body, settings, errors)
+    run = record_run(session, job, body.run, "ok", settings)
     try:
-        outcome = process_result(session, job, body.result, settings, embedder)
+        outcome = process_result(session, job, body.output, settings, embedder, run)
     except ResultConflictError as exc:
-        # Revertimos los efectos y guardamos el motivo de invalidación del trabajo.
         session.rollback()
         job = session.get(Job, job_id)
-        job.status, job.invalidated_at = "failed", utcnow()
-        job.lease_expires_at, job.error = None, str(exc)
+        job.status, job.invalidated_at, job.lease_expires_at, job.error = "failed", utcnow(), None, str(exc)
         session.commit()
-        raise HTTPException(409, str(exc)) from exc
+        raise ApiError(409, "result_conflict", str(exc)) from exc
     except ResultValidationError as exc:
-        # Registramos el error como failed para admitir después un resultado corregido.
         session.rollback()
-        job = session.get(Job, job_id)
-        job.status = "failed"
-        job.lease_expires_at = None
-        job.error = f"resultado inválido: {exc}"
-        session.commit()
-        raise HTTPException(422, str(exc))
+        return _reject(session, session.get(Job, job_id), body, settings, exc.errors)
+    add_entry(session, job.course_id, job.id, body.output["journal_entry"], settings)
     job_service.accept_result(session, job_id, body.worker_id)
     session.commit()
-    return {"status": "done", "outcome": outcome}
+    course = session.get(Course, job.course_id) if job.course_id else None
+    if course is not None:
+        project_journal(session, course, settings)
+    return {"status": "accepted", "outcome": outcome, "run_id": run.id}
+
+
+def _reject(session: Session, job: Job, body: ResultRequest, settings: Settings, errors: list[str]):
+    """Rechazo 422: el trabajo sigue reservado; el Worker decide reintentar o llamar a `fail`."""
+    job_id = job.id
+    session.rollback()
+    begin_write(session)
+    record_run(session, session.get(Job, job_id), body.run, "invalid", settings, error="; ".join(errors)[:2000])
+    session.commit()
+    raise ApiError(422, "invalid_output", "la salida no cumple el contrato", {"errors": errors})

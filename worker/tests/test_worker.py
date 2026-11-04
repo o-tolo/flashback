@@ -1,0 +1,198 @@
+import json
+import time
+
+from sqlalchemy import select
+from starlette.testclient import TestClient
+
+from flashback_core.config import Settings as CoreSettings
+from flashback_core.db import init_db
+from flashback_core.main import create_app
+from flashback_core.models import CourseJournalEntry, Question
+from flashback_worker.__main__ import Worker
+from flashback_worker.backends.base import Cancelled, ChatResult
+from flashback_worker.config import Settings
+from flashback_worker.core_client import CoreClient
+
+
+class FakeBackend:
+    def __init__(self, responses=None, wait=False):
+        self.responses = list(responses or [])
+        self.messages = []
+        self.wait = wait
+
+    def count_tokens(self, text):
+        return 10
+
+    def context_size(self):
+        return 32768
+
+    def chat(self, messages, schema, params, enable_thinking, on_progress, should_cancel):
+        self.messages.append(messages)
+        if self.wait:
+            while not should_cancel():
+                time.sleep(0.005)
+            raise Cancelled()
+        return self.responses.pop(0)
+
+
+class FakeCore:
+    def __init__(self, job, cancel=False):
+        self.job, self.cancel = job, cancel
+        self.results, self.failures, self.releases = [], [], []
+
+    def claim(self, profiles, types, capabilities):
+        return {"job": self.job}
+
+    def heartbeat(self, job_id, progress):
+        return {"cancel_requested": self.cancel}
+
+    def release(self, job_id):
+        self.releases.append(job_id)
+
+    def fail(self, *args):
+        self.failures.append(args)
+
+    def result(self, *args):
+        self.results.append(args)
+
+
+def make_job():
+    return {"job_id": 7, "type": "journal_compact", "profile": "build", "attempt": 1,
+            "input": {"journal": "Anterior"}, "heartbeat_interval_s": 0.01,
+            "output_schema": {"type": "object", "required": ["journal", "journal_entry"],
+                              "properties": {"journal": {"type": "string"}, "journal_entry": {"type": "string"}}}}
+
+
+def make_worker(core, backend, profile="build"):
+    profiles = {profile: {"backend_config": {"type": "openai_chat"}, "model": "fake", "params": {}}}
+    return Worker(Settings(worker_id="worker", min_free_tokens=8192), profiles, {profile: backend}, core)
+
+
+def test_validation_retry_includes_error():
+    backend = FakeBackend([ChatResult('{"journal": "x"}', "stop"),
+                           ChatResult('{"journal": "x", "journal_entry": "Compactado"}', "stop")])
+    core = FakeCore(make_job())
+    make_worker(core, backend).run_once()
+    assert len(core.results) == 1 and not core.failures
+    assert "journal_entry" in backend.messages[1][-1]["content"]
+    assert "validación" in backend.messages[1][-1]["content"]
+
+
+def test_heartbeat_cancellation_releases():
+    core = FakeCore(make_job(), cancel=True)
+    make_worker(core, FakeBackend(wait=True)).run_once()
+    assert core.releases == [7] and not core.results and not core.failures
+
+
+def test_length_is_retryable_and_no_partial_result():
+    core = FakeCore(make_job())
+    make_worker(core, FakeBackend([ChatResult('{"journal":', "length")])).run_once()
+    assert core.failures[0][1:4] == ("length", "El modelo agotó el contexto", True)
+    assert not core.results
+
+
+def test_real_core_claim_to_result(tmp_path):
+    settings = CoreSettings(data_dir=tmp_path / "data")
+    settings.data_dir.mkdir()
+    settings.devices_path.write_text("admin-token admin\nworker-token worker\n")
+    settings.chunk_min_tokens = 0
+    app = create_app(settings)
+    init_db(app.state.engine, settings)
+    class Embedder:
+        def embed(self, texts, kind="document"):
+            return None
+    app.state.embedder = Embedder()
+    client = TestClient(app)
+    admin = {"X-Device-Token": "admin-token"}
+    assert client.post("/courses", json={"slug": "grafos", "name": "Grafos", "tags": []}, headers=admin).status_code == 201
+    content = "# Grafos\n\nUn grafo es un conjunto de vértices unidos por aristas. " * 20
+    response = client.post("/courses/grafos/documents", files={"file": ("notas.md", content.encode(), "text/markdown")}, headers=admin)
+    assert response.status_code == 201, response.text
+    doc = response.json()
+    assert client.put("/admin/queue", json={"mode": "drain"}, headers=admin).status_code == 200
+    response = client.post("/generation", json={"document_ids": [doc["id"]]}, headers=admin)
+    assert response.status_code == 200 and response.json()["enqueued"] > 0
+    output = {"questions": [{"statement": "¿Qué une las aristas de un grafo?", "answer": "Vértices",
+                             "distractors": ["Colores", "Matrices", "Pesos", "Caminos", "Árboles"],
+                             "explanation": "Las aristas unen vértices.", "kind": "concept", "difficulty": 1}],
+              "skipped_reason": None, "journal_entry": "Se generó una pregunta sobre grafos."}
+    backend = FakeBackend([ChatResult(json.dumps(output), "stop", 120, 50)])
+    core = CoreClient("http://testserver", "worker-token", "test-worker", client=client)
+    make_worker(core, backend, "generate").run_once()
+    with app.state.session_factory() as session:
+        question = session.scalar(select(Question))
+        entry = session.scalar(select(CourseJournalEntry))
+        assert question is not None and question.run_id is not None
+        assert entry is not None and entry.entry == output["journal_entry"]
+
+
+def test_streaming_schema_reasoning_and_usage():
+    import httpx
+    from flashback_worker.backends.openai_chat import OpenAIChatBackend
+    seen = []
+    def respond(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        events = [
+            {"choices": [{"delta": {"reasoning_content": "Pensando"}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": '{"ok":true}'}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 8}},
+        ]
+        return httpx.Response(200, text="".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    backend = OpenAIChatBackend("http://llm/v1", "modelo", async_client=client)
+    progress = []
+    result = backend.chat([{"role": "user", "content": "hola"}], {"type": "object"}, {"temperature": 0.3}, True,
+                          lambda count, speed: progress.append((count, speed)), lambda: False)
+    assert result.text == '{"ok":true}' and result.finish_reason == "stop"
+    assert (result.tokens_in, result.tokens_out) == (12, 8)
+    assert seen[0]["stream"] and seen[0]["response_format"]["type"] == "json_schema"
+    assert seen[0]["chat_template_kwargs"]["enable_thinking"] is True and "max_tokens" not in seen[0]
+    assert progress[-1][0] == 8
+
+
+def test_core_422_rejection_calls_fail():
+    from flashback_worker.core_client import CoreError
+    class RejectingCore(FakeCore):
+        def result(self, *args):
+            raise CoreError(422, "invalid_output", "inválido", {"errors": ["regla incumplida"]})
+    core = RejectingCore(make_job())
+    backend = FakeBackend([ChatResult('{"journal":"x","journal_entry":"Compactado"}', "stop")])
+    make_worker(core, backend).run_once()
+    assert core.failures[0][1] == "invalid_output" and "regla incumplida" in core.failures[0][2]
+    assert core.failures[0][3] is False
+
+
+def test_budget_failure_preserves_input():
+    core = FakeCore(make_job())
+    backend = FakeBackend()
+    backend.context_size = lambda: 8192
+    make_worker(core, backend).run_once()
+    assert core.failures[0][1] == "input_too_large" and not backend.messages and not core.results
+
+
+def test_streaming_cancel_before_response_headers():
+    import asyncio
+    import threading
+    import httpx
+    import pytest
+    from flashback_worker.backends.openai_chat import OpenAIChatBackend
+    cancelled = threading.Event()
+    entered = threading.Event()
+    closed = threading.Event()
+    async def respond(request):
+        entered.set()
+        try:
+            await asyncio.sleep(30)
+        finally:
+            closed.set()
+    backend = OpenAIChatBackend("http://llm/v1", async_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+    def cancel():
+        assert entered.wait(2)
+        cancelled.set()
+    thread = threading.Thread(target=cancel)
+    thread.start()
+    with pytest.raises(Cancelled):
+        backend.chat([], {"type": "object"}, {}, True, lambda *_: None, cancelled.is_set)
+    thread.join()
+    assert closed.is_set()

@@ -1,0 +1,53 @@
+"""Configuración del proceso y carga de perfiles."""
+import os
+import socket
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+
+@dataclass
+class Settings:
+    core_url: str = "http://127.0.0.1:8000"
+    worker_token: str = ""
+    worker_id: str = ""
+    profiles_file: str = ""
+    llm_base_url: str = "http://127.0.0.1:8080/v1"
+    log_level: str = "INFO"
+    validation_retries: int = 1
+    persist_prompt_text: bool = False
+    min_free_tokens: int = 8192
+
+    @classmethod
+    def from_env(cls):
+        return cls(core_url=os.getenv("CORE_URL", cls.core_url),
+                   worker_token=os.getenv("WORKER_TOKEN", ""),
+                   worker_id=os.getenv("WORKER_ID", socket.gethostname()),
+                   profiles_file=os.getenv("WORKER_PROFILES_FILE", ""),
+                   llm_base_url=os.getenv("LLM_BASE_URL", cls.llm_base_url),
+                   log_level=os.getenv("WORKER_LOG_LEVEL", "INFO"),
+                   validation_retries=int(os.getenv("WORKER_VALIDATION_RETRIES", "1")),
+                   persist_prompt_text=os.getenv("PERSIST_PROMPT_TEXT", "false").lower() in ("1", "true", "yes", "on"),
+                   min_free_tokens=int(os.getenv("WORKER_MIN_FREE_TOKENS", "8192")))
+
+
+def load_profiles(settings: Settings) -> dict:
+    if settings.validation_retries < 0 or settings.min_free_tokens < 0:
+        raise ValueError("Los límites del Worker no pueden ser negativos")
+    if settings.profiles_file:
+        config = yaml.safe_load(Path(settings.profiles_file).read_text(encoding="utf-8")) or {}
+    else:
+        config = {"backends": {"local": {"type": "openai_chat", "base_url": settings.llm_base_url}},
+                  "profiles": {"generate": {"backend": "local"}, "build": {"backend": "local"}}}
+    backends = config.get("backends", {})
+    profiles = {}
+    for name, spec in config.get("profiles", {}).items():
+        backend_name = spec.get("backend", "local")
+        backend = backends.get(backend_name)
+        if backend is None:
+            raise ValueError(f"Backend desconocido para {name}: {backend_name}")
+        if name in ("generate", "build") and backend.get("type") == "codex_cli":
+            raise ValueError(f"El perfil {name} no admite codex_cli")
+        profiles[name] = {**spec, "backend_name": backend_name, "backend_config": backend}
+    return profiles

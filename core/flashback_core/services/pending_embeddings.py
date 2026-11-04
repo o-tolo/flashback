@@ -5,7 +5,7 @@
 
 from sqlalchemy import select, text
 
-from ..models import Job, Question, utcnow
+from ..models import Question, utcnow
 from .dedup import classify_embedding, insert_question_vector
 from .judges import record_judge_decision
 from .mcq import is_valid_mcq
@@ -57,12 +57,5 @@ def retry_questions(session, settings, embedder, limit=100):
                 insert_question_vector(session, question.id, vector)
                 question.embedded_at = utcnow()
                 stats["embedded"] += 1
-                if verdict.action == "judge":
-                    related = session.get(Question, verdict.related_question_id)
-                    session.add(Job(type="judge_dedup", course_id=question.course_id, chunk_id=question.chunk_id,
-                        priority=settings.priority_judge, payload={"question_id": question.id,
-                        "related_question_id": related.id, "statement": question.payload["statement"],
-                        "related_statement": related.payload["statement"], "similarity": verdict.similarity}))
-                    stats["judged"] += 1
             session.flush()
     return stats
