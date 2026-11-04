@@ -4,6 +4,23 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## H3 — Interfaz web del Core v1 (2026-11-04)
+
+**Hecho**
+- UI en el propio Core (`core/flashback_core/ui/`): FastAPI + Jinja2 + HTMX, sin Node ni CDN (HTMX 2.0.4 y KaTeX 0.16.11 servidos desde `/ui/static`).
+- Login (`/ui/login`) con el token de administración en cookie `HttpOnly` + `SameSite=Strict` (`Secure` con `UI_COOKIE_SECURE`, caducidad `UI_SESSION_HOURS`); CSRF en formularios; toda ruta `/ui` sin cookie redirige al acceso. `security.py` exime `/ui` del `X-Device-Token`.
+- Pantallas 1 (asignaturas, diario del Worker en solo lectura, subida mínima de `.md`/`.txt`), 4 (documentos, lint, fragmentos, reingesta), 5 (generación por documento/sección/fragmento, con confirmación extra si el lint es `error` y `LINT_ERRORS_BLOCK_GENERATION`), 6 (cola y compuerta, progreso, ETA por mediana histórica, estado del Worker, parada, reintentos, notificación del navegador) y 7 (preguntas solo lectura con filtros y detalle: fragmento, ejecución y verificaciones; LaTeX con KaTeX local).
+- `docs/UI.md`: nota sobre HTMX, autenticación y mapa de rutas.
+- Revisión manual con navegador real (Chromium + Playwright, capturas fuera del repo) en escritorio y móvil.
+- Pruebas: Core 321 (una de humo de la UI, según la política del plan), Worker 8.
+
+**Decisiones tomadas (Propuesto → a confirmar)**
+- «Archivar» asignatura = eliminar solo si está vacía (se archiva su carpeta); no existe un estado archivado en el modelo de datos.
+- El token de la cookie es el propio token admin (como dice el plan), no una sesión derivada.
+- La pantalla de Fuentes con roles (H5) y el constructor (H6) no se adelantan.
+
+**Dependencias nuevas:** `jinja2` (plantillas de la UI; decisión N17). HTMX y KaTeX se versionan como estáticos (no son dependencias Python).
+
 ## H2 — Chunker, lint, generación estricta y verificación (2026-11-04)
 
 **Hecho**

@@ -19,6 +19,8 @@ from starlette.responses import JSONResponse
 ROLES = ("review", "sync", "worker", "admin")
 ## @brief Rutas que evitan autenticación; solo /health. Documentación y OpenAPI requieren token.
 PUBLIC_PATHS = ("/health",)
+## La UI web (/ui) comprueba su propia cookie de administración; el resto exige X-Device-Token.
+UI_PREFIXES = ("/ui",)
 
 
 ## @brief Lee la correspondencia entre tokens y roles desde devices.conf.
@@ -89,7 +91,7 @@ class DeviceAuthMiddleware(BaseHTTPMiddleware):
     # @return Respuesta del siguiente handler o JSONResponse 401.
     async def dispatch(self, request: Request, call_next):
         # Buscamos el token y guardamos su rol en request.state para comprobar los permisos de la ruta.
-        if request.url.path in PUBLIC_PATHS:
+        if request.url.path in PUBLIC_PATHS or request.url.path.startswith(UI_PREFIXES):
             return await call_next(request)
         token = request.headers.get("X-Device-Token", "")
         role = self._devices().get(token)

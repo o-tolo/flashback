@@ -122,6 +122,11 @@ class Settings(BaseSettings):
     ## @brief Reintentos locales del Worker tras un fallo de esquema (documentado aquí; lo aplica el Worker).
     worker_validation_retries: int = Field(default=1, ge=0, le=5)
 
+    ## @brief Marca `Secure` en la cookie de la UI (sin HTTPS obligatorio, decisión del usuario).
+    ui_cookie_secure: bool = False
+    ## @brief Duración de la sesión de la UI web, en horas.
+    ui_session_hours: int = Field(default=168, ge=1, le=24 * 365)
+
     ## @brief Ejecuta el lint al ingerir y guarda el informe en el documento.
     lint_enabled: bool = True
     ## @brief Si es verdadero, un Apunte con lint_status=error no genera preguntas.

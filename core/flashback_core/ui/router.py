@@ -1,0 +1,393 @@
+"""Pantallas administrativas; las acciones reutilizan los contratos del Core."""
+
+import base64
+import hashlib
+import hmac
+import secrets
+import statistics
+import time
+from pathlib import Path
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse
+from fastapi.routing import APIRoute
+from fastapi.templating import Jinja2Templates
+from pydantic import ValidationError
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..db import begin_write
+from ..deps import get_session
+from ..errors import ApiError
+from ..models import Course, Document, DocumentChunk, GenerationRun, Job, Question, Tag, Verification
+from ..routers import courses, operations, queue
+from ..security import load_devices
+from ..services.generation import generate_more, generation_payload
+from ..services.ingest import enqueue_generation, ingest_document
+from ..services.journal import estimate_tokens, journal_text
+from ..services.paths import course_path
+from ..services.stats import overview
+
+class UIRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def wrapped(request):
+            try:
+                return await handler(request)
+            except (HTTPException, ApiError) as exc:
+                return error(request, exc)
+        return wrapped
+
+
+router = APIRouter(prefix="/ui", include_in_schema=False, route_class=UIRoute)
+templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+COOKIE = "flashback_ui"
+LOGIN_COOKIE = "flashback_login"
+
+
+def digest(key, value):
+    return hmac.new(key.encode(), value.encode(), hashlib.sha256).hexdigest()
+
+
+def make_session(token):
+    encoded = base64.urlsafe_b64encode(token.encode()).decode()
+    value = f"{encoded}.{int(time.time())}"
+    return f"{value}.{digest(token, 'session:' + value)}"
+
+
+def valid_session(request):
+    try:
+        value, issued, signature = request.cookies.get(COOKIE, "").split(".")
+        token = base64.urlsafe_b64decode(value.encode()).decode()
+        age = time.time() - int(issued)
+        return (0 <= age <= request.app.state.settings.ui_session_hours * 3600
+                and hmac.compare_digest(signature, digest(token, f"session:{value}.{issued}"))
+                and load_devices(request.app.state.settings.devices_path).get(token) == "admin")
+    except (TypeError, ValueError, UnicodeError):
+        return False
+
+
+def csrf_value(cookie):
+    return digest(digest(cookie, "flashback-ui-csrf-key"), "formulario")
+
+
+async def csrf(request: Request):
+    cookie = request.cookies.get(COOKIE) if valid_session(request) else request.cookies.get(LOGIN_COOKIE)
+    form = await request.form()
+    if not cookie or not hmac.compare_digest(str(form.get("csrf", "")).encode("utf-8"), csrf_value(cookie).encode("ascii")):
+        raise HTTPException(403, "Token CSRF inválido")
+    return form
+
+
+def page(request, template, *, status_code=200, **context):
+    cookie = request.cookies.get(COOKIE, "")
+    return templates.TemplateResponse(request=request, name=template, context={"csrf": csrf_value(cookie), **context}, status_code=status_code)
+
+
+def redirect(path):
+    return RedirectResponse(path, status_code=303)
+
+
+def error(request, exc, status=400):
+    if isinstance(exc, ApiError):
+        message, status = exc.message, exc.status
+    elif isinstance(exc, HTTPException):
+        message, status = exc.detail, exc.status_code
+        if isinstance(message, dict):
+            message = message.get("message", str(message))
+    elif isinstance(exc, ValidationError):
+        message = "Revisa los campos introducidos."
+    else:
+        message = str(exc)
+    return page(request, "error.html", message=message, status_code=status)
+
+
+def course_document(session, document_id):
+    document = session.get(Document, document_id)
+    if document is None or document.deleted_at is not None:
+        raise HTTPException(404, "Documento no encontrado")
+    return document
+
+
+@router.get("/login")
+def login_form(request: Request):
+    nonce = secrets.token_urlsafe(32)
+    response = templates.TemplateResponse(request=request, name="login.html", context={"csrf": csrf_value(nonce)})
+    response.set_cookie(LOGIN_COOKIE, nonce, httponly=True, samesite="strict", secure=request.app.state.settings.ui_cookie_secure, max_age=1800, path="/ui")
+    return response
+
+
+@router.post("/login")
+async def login(request: Request, form=Depends(csrf)):
+    token = str(form.get("token", ""))
+    if load_devices(request.app.state.settings.devices_path).get(token) != "admin":
+        return templates.TemplateResponse(request=request, name="login.html", context={"csrf": csrf_value(request.cookies[LOGIN_COOKIE]), "message": "Token de administración inválido."}, status_code=401)
+    response = redirect("/ui/")
+    settings = request.app.state.settings
+    response.set_cookie(COOKIE, make_session(token), httponly=True, samesite="strict", secure=settings.ui_cookie_secure, max_age=settings.ui_session_hours * 3600, path="/ui")
+    response.delete_cookie(LOGIN_COOKIE, path="/ui")
+    return response
+
+
+@router.post("/logout")
+def logout(form=Depends(csrf)):
+    response = redirect("/ui/login")
+    response.delete_cookie(COOKIE, path="/ui")
+    return response
+
+
+@router.get("/")
+def home():
+    return redirect("/ui/courses")
+
+
+@router.get("/courses")
+def course_list(request: Request, session: Session = Depends(get_session)):
+    return page(request, "courses.html", courses=session.scalars(select(Course).order_by(Course.name)).all())
+
+
+@router.post("/courses")
+def course_create(request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    try:
+        body = courses.CourseCreate(slug=str(form.get("slug", "")), name=str(form.get("name", "")), description=str(form.get("description", "")))
+        courses.create_course(body, session, request.app.state.settings)
+        return redirect(f"/ui/courses/{body.slug}")
+    except (HTTPException, ValidationError, ValueError) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+@router.get("/courses/{slug}")
+def course_detail(slug: str, request: Request, session: Session = Depends(get_session)):
+    try:
+        course = courses._get_course(session, slug)
+        metrics = next((x for x in overview(session, request.app.state.settings)["courses"] if x["id"] == course.id), {})
+        docs = session.scalars(select(Document).where(Document.course_id == course.id, Document.deleted_at.is_(None))).all()
+        return page(request, "course.html", course=course, metrics=metrics, documents=docs, journal=journal_text(session, course.id))
+    except (HTTPException, ValueError) as exc:
+        return error(request, exc)
+
+
+@router.post("/courses/{slug}/update")
+def course_update(slug: str, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    try:
+        course = courses._get_course(session, slug)
+        body = operations.CourseUpdate(name=str(form.get("name", "")), description=course.description, tags=[t.name for t in course.tags])
+        session.rollback()
+        operations.update_course(slug, body, session, request.app.state.settings)
+        return redirect(f"/ui/courses/{slug}")
+    except (HTTPException, ValidationError, ValueError) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+@router.post("/courses/{slug}/delete")
+def course_delete(slug: str, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    try:
+        operations.delete_course(slug, session, request.app.state.settings)
+        return redirect("/ui/courses")
+    except (HTTPException, ValueError) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+@router.post("/courses/{slug}/upload")
+def upload(slug: str, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    try:
+        file = form.get("file")
+        if not file or not getattr(file, "filename", ""):
+            raise HTTPException(422, "Selecciona un archivo Markdown o de texto.")
+        name = file.filename
+        if name.lower().endswith(".txt"):
+            file.filename = name[:-4] + ".md"
+        elif not name.endswith(".md"):
+            raise HTTPException(422, "Solo se admiten archivos .md o .txt.")
+        settings = request.app.state.settings
+        doc = courses.upload_document(slug, file, session, settings, request.app.state.embedder)
+        document = session.get(Document, doc["id"])
+        if not request.app.state.ui_options.generation_require_confirmation and not (settings.lint_errors_block_generation and document.lint_status == "error"):
+            enqueue_generation(session, [document.id], settings)
+        return redirect(f"/ui/documents/{document.id}")
+    except (HTTPException, ValueError, UnicodeError) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+@router.get("/documents/{document_id}")
+def document_detail(document_id: int, request: Request, session: Session = Depends(get_session)):
+    try:
+        document = course_document(session, document_id)
+        chunks = [c for c in document.chunks if c.retired_at is None]
+        return page(request, "document.html", document=document, chunks=chunks, estimate_tokens=estimate_tokens)
+    except HTTPException as exc:
+        return error(request, exc)
+
+
+@router.post("/documents/{document_id}/reingest")
+def reingest(document_id: int, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    try:
+        doc = course_document(session, document_id)
+        settings = request.app.state.settings
+        markdown = course_path(settings, doc.course.slug, doc.relative_path).read_text(encoding="utf-8")
+        doc, outcome = ingest_document(session, doc.course, doc.relative_path, markdown, settings, request.app.state.embedder)
+        if outcome != "unchanged" and not request.app.state.ui_options.generation_require_confirmation and not (settings.lint_errors_block_generation and doc.lint_status == "error"):
+            enqueue_generation(session, [doc.id], settings)
+        return redirect(f"/ui/documents/{document_id}")
+    except (HTTPException, ValueError, OSError, UnicodeError) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+@router.get("/generation")
+def generation(request: Request, session: Session = Depends(get_session)):
+    docs = session.scalars(select(Document).where(Document.deleted_at.is_(None)).order_by(Document.id.desc())).all()
+    settings = request.app.state.settings
+    rows = []
+    for doc in docs:
+        chunks = []
+        for chunk in doc.chunks:
+            if chunk.retired_at is not None:
+                continue
+            count = session.scalar(select(func.count(Question.id)).where(Question.chunk_id == chunk.id, Question.status == "active"))
+            chunks.append({"chunk": chunk, "active": count, "target": generation_payload(session, doc, chunk, settings)["target_count"]})
+        rows.append({"document": doc, "chunks": chunks})
+    return page(request, "generation.html", rows=rows, settings=settings)
+
+
+@router.post("/documents/{document_id}/generate")
+def generate(document_id: int, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    try:
+        doc = course_document(session, document_id)
+        settings = request.app.state.settings
+        if settings.lint_errors_block_generation and doc.lint_status == "error" and form.get("confirm_lint") != "yes":
+            raise HTTPException(409, "El documento tiene errores de lint; confirma expresamente la generación.")
+        chunk_id = str(form.get("chunk_id", ""))
+        heading = str(form.get("heading_path", ""))
+        begin_write(session)
+        selected = [c for c in doc.chunks if c.retired_at is None and (not chunk_id or str(c.id) == chunk_id) and (not heading or c.heading_path == heading)]
+        if not selected and (chunk_id or heading):
+            raise HTTPException(404, "Fragmento o sección no encontrados.")
+        selected_ids = {chunk.id for chunk in selected}
+        # El servicio selecciona con las mismas reglas de cobertura, límite y duplicados que la API.
+        # Descartamos dentro de la misma transacción los candidatos fuera de la selección solicitada.
+        ids = generate_more(session, doc, settings, len(doc.chunks))
+        for job_id in ids:
+            job = session.get(Job, job_id)
+            if job.chunk_id not in selected_ids:
+                session.delete(job)
+        session.commit()
+        return redirect("/ui/queue")
+    except (HTTPException, ValueError) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+def queue_data(request, session):
+    settings = request.app.state.settings
+    state = queue.queue_state(request, session, settings)
+    jobs = session.scalars(select(Job).order_by(Job.id.desc())).all()
+    runs = session.scalars(select(GenerationRun).order_by(GenerationRun.id.desc())).all()
+    durations = {}
+    for run in runs:
+        if run.duration_ms > 0:
+            durations.setdefault(run.kind, []).append(run.duration_ms / 1000)
+    medians = {kind: statistics.median(values) for kind, values in durations.items()}
+    latest_runs = {}
+    for run in runs:
+        latest_runs.setdefault(run.job_id, run)
+    # El esquema no guarda la fecha de inicio de una reserva; medimos desde la primera observación.
+    if not hasattr(request.app.state, "ui_claimed_since"):
+        request.app.state.ui_claimed_since = {}
+    observed = request.app.state.ui_claimed_since
+    current_ids = {job.id for job in jobs if job.status == "claimed"}
+    for job_id in list(observed):
+        if job_id not in current_ids:
+            observed.pop(job_id, None)
+    for job in jobs:
+        median = medians.get(job.type)
+        if job.status == "claimed":
+            started = observed.setdefault(job.id, time.monotonic())
+            job.ui_eta = max(0, median - (time.monotonic() - started)) if median is not None else None
+        else:
+            job.ui_eta = median
+        job.ui_result = latest_runs.get(job.id)
+    pending = [j for j in jobs if j.status in ("pending", "claimed")]
+    queue_eta = sum(j.ui_eta for j in pending) if pending and all(j.ui_eta is not None for j in pending) else None
+    worker = state["worker"]
+    if worker:
+        worker["active"] = worker["last_contact_s"] < 3 * settings.queue_heartbeat_interval_s
+    return {"state": state, "jobs": jobs, "queue_eta": queue_eta}
+
+
+@router.get("/queue")
+def queue_page(request: Request, session: Session = Depends(get_session)):
+    return page(request, "queue.html", **queue_data(request, session))
+
+
+@router.get("/queue/partial")
+def queue_partial(request: Request, session: Session = Depends(get_session)):
+    return page(request, "queue_partial.html", **queue_data(request, session))
+
+
+@router.post("/queue/gate")
+def gate(request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    try:
+        body = queue.GateWrite(mode=str(form.get("mode", "")), remaining=int(form.get("remaining") or 0), window_start=str(form.get("window_start") or "") or None, window_end=str(form.get("window_end") or "") or None)
+        queue.set_gate(body, session, request.app.state.settings)
+        return redirect("/ui/queue")
+    except (ApiError, ValidationError, ValueError) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+@router.post("/queue/stop")
+def stop(request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    queue.stop_current(True, session, request.app.state.settings)
+    return redirect("/ui/queue")
+
+
+@router.post("/jobs/{job_id}/retry")
+def retry(job_id: int, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    try:
+        queue.retry_job(job_id, session)
+        return redirect("/ui/queue")
+    except ApiError as exc:
+        return error(request, exc)
+
+
+@router.get("/questions")
+def questions(request: Request, session: Session = Depends(get_session)):
+    params = request.query_params
+    query = select(Question).join(Course, Question.course_id == Course.id)
+    for name, column in (("course", Course.slug), ("document", Question.source_document_id), ("status", Question.status), ("origin", Question.origin)):
+        value = params.get(name, "").strip()
+        if value:
+            query = query.where(column == value)
+    verdict = params.get("verdict", "").strip()
+    if verdict:
+        query = query.where(select(Verification.id).where(Verification.target_kind == "question", Verification.target_id == Question.id, Verification.verdict == verdict).exists())
+    tag = params.get("tag", "").strip()
+    if tag:
+        query = query.where(Course.tags.any(Tag.name == tag))
+    try:
+        page_number = max(1, int(params.get("page", "1")))
+    except ValueError:
+        page_number = 1
+    limit = 30
+    items = session.scalars(query.order_by(Question.created_at.desc(), Question.id).offset((page_number - 1) * limit).limit(limit + 1)).all()
+    filters = dict(params)
+    filters.pop("page", None)
+    return page(request, "questions.html", questions=items[:limit], has_next=len(items) > limit, page_number=page_number, query_string=urlencode(filters), filters=filters, courses=session.scalars(select(Course).order_by(Course.name)).all(), documents=session.scalars(select(Document).where(Document.deleted_at.is_(None))).all(), tags=session.scalars(select(Tag).order_by(Tag.name)).all())
+
+
+@router.get("/questions/{question_id}")
+def question_detail(question_id: str, request: Request, session: Session = Depends(get_session)):
+    question = session.get(Question, question_id)
+    if question is None:
+        return error(request, HTTPException(404, "Pregunta no encontrada"))
+    chunk = session.get(DocumentChunk, question.chunk_id) if question.chunk_id else None
+    run = session.get(GenerationRun, question.run_id) if question.run_id else None
+    checks = session.scalars(select(Verification).where(Verification.target_kind == "question", Verification.target_id == question.id).order_by(Verification.created_at.desc())).all()
+    return page(request, "question.html", question=question, chunk=chunk, run=run, checks=checks)

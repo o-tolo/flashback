@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
-from . import errors
+from . import errors, ui
 from .config import Settings, get_settings
 from .db import make_engine, make_session_factory
 from .routers import courses, integrity, jobs, reviews, mobile_sync, planning, queue, stats, operations, lint
@@ -67,6 +67,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(stats.router)
     app.include_router(operations.router)
     app.include_router(lint.router)
+    ui.install(app)
 
     ## @brief Indica que la aplicación responde a peticiones HTTP.
     # @details Responde sin autenticación ni consultas a SQLite, al worker o a embeddings.

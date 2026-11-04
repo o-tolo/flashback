@@ -16,6 +16,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "pyyaml>=6.0",
     "jsonschema>=4.20",
+    "jinja2>=3.1",
 ]
 
 [project.optional-dependencies]
@@ -27,6 +28,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["flashback_core*"]
+
+[tool.setuptools.package-data]
+flashback_core = ["ui/templates/*", "ui/static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
