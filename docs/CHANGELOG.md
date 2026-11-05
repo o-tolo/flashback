@@ -4,6 +4,21 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## H4 — App Android autónoma (2026-11-05)
+
+**Hecho**
+- Core: `POST /flags` idempotente por UUID de cliente (`question_flags`, migración `0004`): la pregunta marcada pasa a `flagged` (tombstone en la réplica) y una segunda marca tras un rechazo la retira; `scheduler_version` opcional en `/sync/*` y `parameters.offline_rescheduling` verdadero solo si coincide con el del Core (el cursor no depende de ello); `payload_version` en el payload de pregunta.
+- App: FSRS en Kotlin (`domain/Fsrs.kt`, port literal del Python, versión `flashback-fsrs-5-v1`); estado provisional (`provisional_state`) que ordena la sesión sin Core y se descarta al reconciliar; contadores y racha locales; «Marcar para revisión» (`pending_flags` + outbox, oculta la pregunta al instante); HTTP en claro permitido con aviso fuera de loopback/RFC 1918/`100.64.0.0/10`/`.local`; Room v2 con migración 1→2 no destructiva; sin administración en la app.
+- Pruebas de aceptación: A1 (30 días sin Core), A2 (reconciliación contra un Core real: `RealCoreTest`, con `app/scripts/seed-core.py` y `app/scripts/test-real-core.sh`; se activa con `CORE_TEST_PYTHON`, si no se salta), A3 (vectores de oro de FSRS Python↔Kotlin), A4 (versión distinta ⇒ no replanifica), A5 (marca persistente) y una de migración. `./gradlew test lintDebug assembleDebug` pasa; Core 324, Worker 8.
+- A2 destapó un fallo real del Core: H2 había retirado el campo `stale` de `/stats/overview`, que la app v1 exige; se restituye como campo obsoleto fijo a 0 (el contrato solo admite cambios aditivos) con una prueba.
+
+**Decisiones tomadas (Propuesto → a confirmar)**
+- `offline_rescheduling` lo decide el Core según el `scheduler_version` que anuncia la app en cada petición de sync.
+- La respuesta de `POST /flags` es `{id, status: recorded|duplicate|unknown_question|conflict, acknowledged, question_status}`; el agrupado en lotes y `verify_flagged` quedan para H7.
+- La app no instala en dispositivo/emulador en esta sesión (solo pruebas JVM, Lint y compilación de APK debug); no se hizo prueba instrumentada.
+
+**Dependencias nuevas:** ninguna.
+
 ## H3 — Interfaz web del Core v1 (2026-11-04)
 
 **Hecho**

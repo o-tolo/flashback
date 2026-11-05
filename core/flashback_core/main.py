@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from . import errors, ui
 from .config import Settings, get_settings
 from .db import make_engine, make_session_factory
-from .routers import courses, integrity, jobs, reviews, mobile_sync, planning, queue, stats, operations, lint
+from .routers import courses, flags, integrity, jobs, reviews, mobile_sync, planning, queue, stats, operations, lint
 from .scheduler.fsrs import FSRSScheduler
 from .security import DeviceAuthMiddleware
 from .services.embeddings import EmbeddingClient
@@ -58,6 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.add_middleware(DeviceAuthMiddleware, devices_path=settings.devices_path)
     app.include_router(jobs.router)
+    app.include_router(flags.router)
     app.include_router(queue.router)
     app.include_router(reviews.router)
     app.include_router(courses.router)

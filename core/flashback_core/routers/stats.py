@@ -44,6 +44,8 @@ class Counts(BaseModel):
     pending_verification: int
     flagged: int
     retired: int
+    ## @brief Obsoleto: el estado «stale» ya no existe (D10); se mantiene en 0 por compatibilidad con sync/stats v1.
+    stale: int = 0
     ## @brief MCQ activas con payload y QuestionState válidos según los filtros actuales.
     reviewable: int
     ## @brief Repasables con fase new, reps=0 y last_review ausente.

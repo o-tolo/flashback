@@ -17,6 +17,10 @@ import java.util.UUID
 data class Dashboard(val settings: Settings = Settings(), val meta: ReplicaMeta? = null, val bootstrap: Bootstrap? = null, val records: List<ReplicaRow> = emptyList(), val sessions: List<ReviewSession> = emptyList(), val outbox: List<OutboxRow> = emptyList(), val history: List<ArchiveRow> = emptyList(), val overview: Overview? = null, val streak: Streak? = null) {
     val courses get() = records.filter { it.entity == "course" && !it.deleted }.map { decode<Course>(it.json!!) }.sortedBy { it.id }
     val groups get() = records.filter { it.entity == "review_group" && !it.deleted }.map { decode<Group>(it.json!!) }.sortedBy { it.id }
+    val localStreak: Long get() {
+        val m = meta ?: return 0
+        return localStreak(m, outbox, history, streak, Instant.now())
+    }
     val currentSession get() = sessions.firstOrNull { it.serverId == settings.serverId && it.state != "completed" }
 }
 class Repository(val db: FlashbackDatabase, val preferences: Preferences, val vault: TokenStore, val mutex: Mutex = Mutex(), private val apiFactory: (String, String) -> CoreApi = { url, token -> CoreApi(url, token) }) {
@@ -42,8 +46,8 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
         val id = if (old.serverId.isNotEmpty() && (!changed || identityChoice == "same")) old.serverId else UUID.randomUUID().toString()
         db.withTransaction {
             if (changed && identityChoice == "new") {
-                require(store.outbox().none { it.serverId == old.serverId }) { "Hay respuestas pendientes o conflictos. Exporta y resuélvelos antes de cambiar de Core." }
-                store.clearRecords(); listOf("replica", "bootstrap", "overview", "streak", "syncControl").forEach { store.deleteMeta(it) }
+                require(store.outbox().none { it.serverId == old.serverId } && store.flags().none { it.sentAt == null }) { "Hay respuestas pendientes o conflictos. Exporta y resuélvelos antes de cambiar de Core." }
+                store.clearRecords(); store.provisionalStates().forEach { store.deleteProvisional(it.questionId) }; store.flags().forEach { store.deleteFlag(it.id) }; listOf("replica", "bootstrap", "overview", "streak", "syncControl").forEach { store.deleteMeta(it) }
             }
             putMeta("binding", id)
         }
@@ -52,7 +56,7 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
     suspend fun disconnect() = mutex.withLock {
         val config = preferences.get()
         db.withTransaction {
-            require(store.outbox().none { it.serverId == config.serverId }) { "Exporta y resuelve los pendientes antes de olvidar el token." }
+            require(store.outbox().none { it.serverId == config.serverId } && store.flags().none { it.sentAt == null }) { "Exporta y resuelve los pendientes antes de olvidar el token." }
             vault.forget(config.serverId)
         }
     }
@@ -86,12 +90,18 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
         val eligible = courses.filter { (criteria.mode == "manual" || groups[it.review_group_id]?.enabled == true) && (criteria.courseSlugs.isEmpty() || it.slug in criteria.courseSlugs) && (criteria.groupIds.isEmpty() || it.review_group_id in criteria.groupIds) }.associateBy { it.id }
         val pending = store.outbox().filter { it.serverId == meta.serverId }
         val history = store.archives().filter { it.serverId == meta.serverId }
-        val blocked = (pending.map { it.questionId } + history.filter { it.reconciledAt == null }.map { it.questionId }).toMutableSet()
+        val canSchedule = meta.parameters.offline_rescheduling && meta.parameters.scheduler_version == FSRS_VERSION
+        val provisional = store.provisionalStates().associateBy { it.questionId }
+        val blocked = store.flags().map { it.questionId }.toMutableSet()
+        if (!canSchedule) blocked += pending.map { it.questionId } + history.filter { it.reconciledAt == null }.map { it.questionId }
         store.sessions().filter { it.serverId == meta.serverId && it.state != "completed" }.forEach { row -> decode<ReviewSession>(row.json).items.filter { it.skipped == null }.forEach { blocked += it.question.id } }
         var invalid = 0
         val candidates = records.mapNotNull { row ->
             if (row.entity != "question" || row.deleted || row.id in blocked) return@mapNotNull null
-            val q = decode<Question>(row.json!!); val course = eligible[q.course_id] ?: return@mapNotNull null
+            val original = decode<Question>(row.json!!)
+            val local = provisional[row.id]
+            val q = if (local != null) original.copy(state = QuestionState(local.stability, local.difficulty, local.due, local.state, local.reps, local.lapses, local.lastReview)) else original
+            val course = eligible[q.course_id] ?: return@mapNotNull null
             if (!Mcq.valid(q, meta.parameters.distractors_shown)) { invalid++; return@mapNotNull null }
             val state = q.state; val fresh = state.state == "new" && state.reps == 0L && state.last_review == null
             if (state.due?.let { instant(it) > now } == true || (!fresh && state.due == null)) return@mapNotNull null
@@ -103,30 +113,46 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
         val selected = Planning.select(candidates, groups.mapValues { it.value.weight }, minOf(criteria.limit.coerceIn(1,500).toLong(), usage.dailyRemaining).toInt(), usage.newRemaining, (Planning.ordinal(usage.today) + usage.reviews).toBigInteger(), exactWeights)
         return Plan(selected.map { it.item!!.copy(options = Mcq.options(it.item.question, meta.parameters.distractors_shown)) }, usage, invalid, selected.count { !it.isNew }, selected.count { it.isNew })
     }
-    suspend fun createSession(criteria: Criteria): ReviewSession = db.withTransaction {
+    suspend fun createSession(criteria: Criteria, now: Instant = Instant.now()): ReviewSession = db.withTransaction {
         val server = preferences.get().serverId
         require(meta<String>("binding")?.let { it == server } != false) { "La conexión está cambiando. Reintenta." }
         store.sessions().firstOrNull { it.serverId == server && it.state != "completed" }?.let { return@withTransaction decode<ReviewSession>(it.json) }
-        val plan = planInTransaction(criteria, Instant.now()); require(plan.items.isNotEmpty()) { "No hay preguntas disponibles según el último estado. Sincroniza para actualizar el catálogo." }
-        val now = Instant.now().toString()
-        ReviewSession(UUID.randomUUID().toString(), server, criteria, plan.items, createdAt = now, updatedAt = now).also { saveSession(it) }
+        val plan = planInTransaction(criteria, now); require(plan.items.isNotEmpty()) { "No hay preguntas disponibles según el último estado. Sincroniza para actualizar el catálogo." }
+        val timestamp = now.toString()
+        ReviewSession(UUID.randomUUID().toString(), server, criteria, plan.items, createdAt = timestamp, updatedAt = timestamp).also { saveSession(it) }
     }
     suspend fun session(id: String): ReviewSession = store.session(id)?.let { decode(it.json) } ?: error("No se encuentra la sesión local.")
     suspend fun saveSession(session: ReviewSession) = store.putSession(SessionRow(session.id, session.serverId, session.state, session.updatedAt, wire.encodeToString(session)))
-    suspend fun answer(id: String, expected: Int, selected: String, elapsedMs: Long): ReviewSession = db.withTransaction {
+    suspend fun answer(id: String, expected: Int, selected: String, elapsedMs: Long, now: Instant = Instant.now()): ReviewSession = db.withTransaction {
         val session = session(id); require(session.serverId == preferences.get().serverId) { "Esta sesión pertenece a otro Core." }
         require(meta<String>("binding")?.let { it == session.serverId } != false) { "Esta sesión pertenece a otro Core." }
         if (session.current != expected) return@withTransaction session
         val item = session.items[expected]
         if (item.reviewId != null) return@withTransaction session
-        require(item.skipped == null && item.options.any { it.id == selected })
+        require(item.skipped == null && item.options.any { it.id == selected } && store.flags().none { it.questionId == item.question.id })
         val meta = meta<ReplicaMeta>("replica") ?: error("No hay catálogo activo.")
         require(meta.serverId == session.serverId) { "Esta sesión pertenece a otro Core." }
         require(store.record(meta.activeGeneration, "question", item.question.id)?.deleted == false) { "Esta pregunta se ha retirado. Su respuesta no se ha guardado; continúa con la siguiente." }
-        val payload = ReviewPayload(UUID.randomUUID().toString(), item.question.id, selected == item.correctOptionId, maxOf(item.elapsedMs, elapsedMs).coerceIn(0,86400000), Instant.now().toString())
+        val payload = ReviewPayload(UUID.randomUUID().toString(), item.question.id, selected == item.correctOptionId, maxOf(item.elapsedMs, elapsedMs).coerceIn(0,86400000), now.toString())
         store.insertEntry(OutboxRow(payload.id, session.serverId, session.id, payload.question_id, wire.encodeToString(payload), payload.reviewed_at, item.isNew))
+        if (meta.parameters.offline_rescheduling && meta.parameters.scheduler_version == FSRS_VERSION) {
+            val local = store.provisional(item.question.id)
+            val source = decode<Question>(store.record(meta.activeGeneration, "question", item.question.id)!!.json!!).state
+            val previous = if (local != null) CardState(local.state, local.due?.let(::instant), local.stability, local.difficulty, local.reps, local.lapses, local.lastReview?.let(::instant)) else CardState(source.state, source.due?.let(::instant), source.stability, source.difficulty, source.reps, source.lapses, source.last_review?.let(::instant))
+            val next = FSRSScheduler(meta.parameters.weights).schedule(previous, rating(payload.correct, payload.elapsed_ms, meta.parameters.fsrs_fast_ms, meta.parameters.fsrs_slow_ms), now)
+            store.putProvisional(ProvisionalRow(item.question.id, next.state, next.due?.toString(), next.stability, next.difficulty, next.reps, next.lapses, next.lastReview?.toString(), payload.id))
+        }
         val items = session.items.toMutableList(); items[expected] = item.copy(selectedOptionId = selected, reviewId = payload.id, correct = payload.correct, elapsedMs = payload.elapsed_ms)
         session.copy(items = items, state = "active", updatedAt = payload.reviewed_at).also { saveSession(it) }
+    }
+    suspend fun flag(id: String, expected: Int, now: Instant = Instant.now()) = db.withTransaction {
+        val session = session(id)
+        require(session.current == expected && session.serverId == preferences.get().serverId)
+        val item = session.items[expected]
+        require(item.reviewId != null)
+        if (store.flags().none { it.questionId == item.question.id }) store.putFlag(FlagRow(UUID.randomUUID().toString(), item.question.id, now.toString()))
+        val next = expected + 1
+        saveSession(session.copy(current = if (next < session.items.size) next else expected, state = if (next < session.items.size) "active" else "completed", updatedAt = now.toString()))
     }
     suspend fun timer(id: String, expected: Int, elapsedMs: Long) = db.withTransaction {
         val session = session(id); val item = session.items.getOrNull(expected)
@@ -162,4 +188,28 @@ fun effectiveUsage(meta: ReplicaMeta, pending: List<OutboxRow>, history: List<Ar
     val reviews = (if (sameDay) meta.daily_usage.reviews_today else 0) + local.size
     val fresh = (if (sameDay) meta.daily_usage.new_answered_today else 0) + local.filter { it.wasNew }.map { it.question }.distinct().size
     return Usage(today, reviews, fresh, maxOf(0, minOf(if (sameDay) meta.daily_usage.daily_budget_remaining else Long.MAX_VALUE, meta.parameters.daily_question_budget - reviews)), maxOf(0, minOf(if (sameDay) meta.daily_usage.new_budget_remaining else Long.MAX_VALUE, meta.parameters.new_questions_per_day - fresh)), !sameDay || local.isNotEmpty(), local.size)
+}
+
+fun localStreak(meta: ReplicaMeta, pending: List<OutboxRow>, history: List<ArchiveRow>, canonical: Streak?, now: Instant): Long {
+    val today = LocalDate.parse(Planning.localDate(now, meta.parameters.user_timezone))
+    val local = (pending.map { decode<ReviewPayload>(it.payload).reviewed_at } + history.filter { !it.countsInUsage }.map { decode<ReviewPayload>(it.payload).reviewed_at })
+        .groupingBy { LocalDate.parse(Planning.localDate(instant(it), meta.parameters.user_timezone)) }.eachCount()
+    val baseDate = canonical?.local_date?.let(LocalDate::parse)
+    fun count(day: LocalDate): Long = (local[day]?.toLong() ?: 0) + if (day == baseDate) canonical?.today_reviews ?: 0 else 0
+    var day = if (count(today) >= meta.parameters.daily_review_goal) today else today.minusDays(1)
+    var result = 0L
+    while (true) {
+        if (canonical != null && day == baseDate) {
+            if (count(day) >= meta.parameters.daily_review_goal) result += canonical.streak + if (canonical.goal_met_today) 0 else 1
+            else if (day == today.minusDays(1)) result += canonical.streak
+            break
+        }
+        if (canonical != null && baseDate != null && day == baseDate.minusDays(1) && !canonical.goal_met_today) {
+            result += canonical.streak
+            break
+        }
+        if (count(day) < meta.parameters.daily_review_goal) break
+        result++; day = day.minusDays(1)
+    }
+    return result
 }

@@ -77,7 +77,8 @@ private fun Modifier.semanticsStatus(): Modifier = this.then(Modifier.semantics 
     Page("Un espacio que es tuyo") {
         Panel {
             Text("Conexión y seguridad", style = MaterialTheme.typography.titleLarge)
-            Text(data.settings.endpoint.ifEmpty { "Sin servidor configurado" }); Text("Vinculación lógica: ${data.settings.serverId.ifEmpty { "pendiente" }}")
+            Text(data.settings.endpoint.ifEmpty { "Sin servidor configurado" });
+            if (runCatching { java.net.URI(data.settings.endpoint).host?.let { !isPrivateOrTailnet(it) } == true }.getOrDefault(false)) Text("Aviso: el destino no es privado ni pertenece a la tailnet."); Text("Vinculación lógica: ${data.settings.serverId.ifEmpty { "pendiente" }}")
             Button(onClick = { nav.navigate("connect") }) { Text("Configurar conexión / renovar token") }
             OutlinedButton(enabled = !busy && data.outbox.isEmpty() && data.settings.serverId.isNotEmpty(), onClick = { forget = true }) { Text("Olvidar token review…") }
             Text("El token está cifrado en Android Keystore. Resuelve pendientes antes de olvidar credenciales o cambiar de Core.")
@@ -103,7 +104,7 @@ private fun Modifier.semanticsStatus(): Modifier = this.then(Modifier.semantics 
         }
         Panel {
             Text("Flashback ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${if (BuildConfig.DEBUG) "debug" else "release"}")
-            Text("Room v1 · Core–Mobile v1 · weighted-finish-v1 · FSRS exclusivamente en Core")
+            Text("Room v2 · Core–Mobile v1 · weighted-finish-v1 · FSRS local hasta sincronizar")
             Text("Actualizar: instala el APK firmado con la misma clave usando adb install -r. Las migraciones de BD conservan datos; una versión de esquema desconocida falla sin borrar.")
             TextButton(onClick = { nav.navigate("history") }) { Text("Abrir historial local") }
         }

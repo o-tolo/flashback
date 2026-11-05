@@ -100,6 +100,7 @@ class FlashbackViewModel(application: Application) : AndroidViewModel(applicatio
         timer?.pause()
         action { repo.answer(session.id, session.current, selected, timer?.value() ?: session.items[session.current].elapsedMs); canTime = false; SyncWorker.enqueue(app) }
     }
+    fun flag(session: ReviewSession) = action { repo.flag(session.id, session.current); SyncWorker.enqueue(app) }
     fun advance(session: ReviewSession) = action { repo.advance(session.id, session.current) }
     fun appearance(theme: String, size: Int, reducedMotion: Boolean) = action { repo.preferences.appearance(theme, size, reducedMotion) }
     fun reset() = action { repo.resetCatalog(); app.sync.sync(true); SyncWorker.enqueue(app) }

@@ -84,7 +84,8 @@ def canonical(session, settings):
             continue
         result[("question", question.id)] = {
             "id": question.id, "course_id": question.course_id, "type": "mcq", "status": "active",
-            "payload": {key: deepcopy(question.payload.get(key, "")) for key in PAYLOAD},
+            "payload": {**{key: deepcopy(question.payload.get(key, "")) for key in PAYLOAD},
+                        "payload_version": question.payload.get("payload_version", 1)},
             "state": {key: stamp(getattr(state, key)) if key in {"due", "last_review"}
                       else getattr(state, key) for key in STATE_KEYS},
         }
@@ -119,7 +120,7 @@ def page(client, kind, cursor=None, limit=2, role="review"):
         assert set(data) == PUBLIC_KEYS[record["entity"]]
         assert str(data["id"]) == record["id"]
         if record["entity"] == "question":
-            assert set(data["payload"]) == set(PAYLOAD)
+            assert set(data["payload"]) == set(PAYLOAD) | {"payload_version"}
             assert set(data["state"]) == STATE_KEYS
     if value["has_more"]:
         assert value["next_cursor"] != cursor
@@ -201,7 +202,7 @@ def test_bootstrap_keeps_initial_payload_and_deleted_rows_between_pages(client, 
     assert len(records) == len({(r["entity"], r["id"]) for r in records}) == len(initial)
     assert replica.data == initial  # compare the fixed snapshot BEFORE fetching changes
     assert ("question", deleted_id) in replica.data
-    assert replica.data[("question", edited.id)]["payload"] == PAYLOAD
+    assert replica.data[("question", edited.id)]["payload"] == {**PAYLOAD, "payload_version": 1}
     assert canonical(session, settings) != initial
     _, changes = reconcile(client, session, settings, replica, current["changes_cursor"])
     assert any(r["deleted"] and r["id"] == deleted_id for p in changes for r in p["records"])
@@ -426,7 +427,7 @@ def test_empty_filtered_bootstrap_pages_still_advance_and_json_is_public(client,
     for value in (*TOKENS, secret, meta.secret, str(settings.data_dir), str(settings.db_path),
                   document.relative_path, "vec_questions", "vec_chunks"):
         assert value not in encoded
-    assert replica.data[("question", question.id)]["payload"] == PAYLOAD
+    assert replica.data[("question", question.id)]["payload"] == {**PAYLOAD, "payload_version": 1}
 
 
 @pytest.mark.parametrize("role,expected", [("review", 200), ("admin", 200), ("sync", 403),

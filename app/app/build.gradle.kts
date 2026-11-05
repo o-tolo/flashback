@@ -37,9 +37,13 @@ android {
     kotlinOptions { jvmTarget = "17" }
     testOptions { unitTests.isIncludeAndroidResources = true }
     sourceSets["test"].resources.srcDir("../../core/tests/fixtures")
+    sourceSets["test"].resources.srcDir("schemas")
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
+tasks.withType<Test>().configureEach {
+    inputs.property("coreTestPython", providers.environmentVariable("CORE_TEST_PYTHON").orElse(""))
+}
 dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui); implementation(libs.material3)

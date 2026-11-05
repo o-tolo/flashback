@@ -47,11 +47,12 @@ class HttpTest {
             try { api.page(true,null); fail("must reject") } catch (_: ProtocolException) { }
         }
     }
-    @Test fun endpointRequiresAbsoluteSecureAddressAndPreservesBasePath() {
-        assertEquals("https://example.com/api", normalizeEndpoint("https://EXAMPLE.com/api/",false))
-        for (url in listOf("/api","https://secret@example.com","https://example.com?token=secret","http://192.168.1.2")) assertThrows(IllegalArgumentException::class.java) { normalizeEndpoint(url,false) }
-        if (BuildConfig.DEBUG) assertEquals("http://10.0.2.2:8000", normalizeEndpoint("http://10.0.2.2:8000/",true))
-        else assertThrows(IllegalArgumentException::class.java) { normalizeEndpoint("http://10.0.2.2:8000/",true) }
+    @Test fun endpointAcceptsHttpAndWarnsAboutPublicDestinations() {
+        assertEquals("https://example.com/api", normalizeEndpoint("https://EXAMPLE.com/api/", false))
+        assertEquals("http://192.168.1.2", normalizeEndpoint("http://192.168.1.2", false))
+        for (url in listOf("/api", "https://secret@example.com", "https://example.com?token=secret")) assertThrows(IllegalArgumentException::class.java) { normalizeEndpoint(url, false) }
+        listOf("localhost", "127.0.0.2", "10.1.2.3", "172.31.0.1", "192.168.0.1", "100.127.2.1", "host.local", "::1").forEach { assertTrue(it, isPrivateOrTailnet(it)) }
+        listOf("example.com", "172.32.0.1", "100.128.0.1", "1.1.1.1").forEach { assertFalse(it, isPrivateOrTailnet(it)) }
     }
     @Test fun tlsFailureIsVisibleWithoutExposingRemoteError() = runBlocking {
         val api=CoreApi("https://test.invalid","TOP-SECRET",HttpClient(MockEngine { throw javax.net.ssl.SSLHandshakeException("TOP-SECRET") }))

@@ -1,6 +1,8 @@
 package es.flashback.mobile.data.local
 
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "replica", primaryKeys = ["generation", "entity", "id"], indices = [Index("generation", "entity", "courseId"), Index("generation", "entity", "groupId")])
@@ -12,7 +14,19 @@ data class SessionRow(@PrimaryKey val id: String, val serverId: String, val stat
 data class OutboxRow(@PrimaryKey val id: String, val serverId: String, val sessionId: String, val questionId: String, val payload: String, val reviewedAt: String, val wasNew: Boolean, val state: String = "pending", val attempts: Int = 0, val lastAttempt: String? = null, val error: String? = null)
 @Entity(tableName = "outcomes", indices = [Index("serverId", "reconciledAt"), Index("questionId"), Index("sessionId")])
 data class ArchiveRow(@PrimaryKey val id: String, val serverId: String, val sessionId: String, val questionId: String, val payload: String, val wasNew: Boolean, val state: String, val outcome: String?, val error: String?, val archivedAt: String, val reconciledAt: String? = null, val countsInUsage: Boolean = false)
+@Entity(tableName = "provisional_state")
+data class ProvisionalRow(@PrimaryKey @ColumnInfo(name = "question_id") val questionId: String, val state: String, val due: String?, val stability: Double, val difficulty: Double, val reps: Long, val lapses: Long, @ColumnInfo(name = "last_review") val lastReview: String?, @ColumnInfo(name = "applied_through_log_id") val appliedThroughLogId: String)
+@Entity(tableName = "pending_flags")
+data class FlagRow(@PrimaryKey val id: String, @ColumnInfo(name = "question_id") val questionId: String, @ColumnInfo(name = "flagged_at") val flaggedAt: String, @ColumnInfo(name = "sent_at") val sentAt: String? = null)
 @Dao interface Store {
+    @Query("SELECT * FROM provisional_state") suspend fun provisionalStates(): List<ProvisionalRow>
+    @Query("SELECT * FROM provisional_state WHERE question_id=:id") suspend fun provisional(id: String): ProvisionalRow?
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putProvisional(row: ProvisionalRow)
+    @Query("DELETE FROM provisional_state WHERE question_id=:id") suspend fun deleteProvisional(id: String)
+    @Query("SELECT * FROM pending_flags") suspend fun flags(): List<FlagRow>
+    @Query("DELETE FROM pending_flags WHERE id=:id") suspend fun deleteFlag(id: String)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putFlag(row: FlagRow)
+
     @Query("SELECT * FROM replica") fun watchRecords(): Flow<List<ReplicaRow>>
     @Query("SELECT * FROM metadata") fun watchMeta(): Flow<List<MetaRow>>
     @Query("SELECT * FROM sessions ORDER BY updatedAt DESC") fun watchSessions(): Flow<List<SessionRow>>
@@ -40,5 +54,12 @@ data class ArchiveRow(@PrimaryKey val id: String, val serverId: String, val sess
     @Query("SELECT * FROM outcomes WHERE id=:id") suspend fun archive(id: String): ArchiveRow?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putArchive(row: ArchiveRow)
 }
-@Database(entities = [ReplicaRow::class, MetaRow::class, SessionRow::class, OutboxRow::class, ArchiveRow::class], version = 1, exportSchema = true)
+@Database(entities = [ReplicaRow::class, MetaRow::class, SessionRow::class, OutboxRow::class, ArchiveRow::class, ProvisionalRow::class, FlagRow::class], version = 2, exportSchema = true)
 abstract class FlashbackDatabase : RoomDatabase() { abstract fun store(): Store }
+
+val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `provisional_state` (`question_id` TEXT NOT NULL, `state` TEXT NOT NULL, `due` TEXT, `stability` REAL NOT NULL, `difficulty` REAL NOT NULL, `reps` INTEGER NOT NULL, `lapses` INTEGER NOT NULL, `last_review` TEXT, `applied_through_log_id` TEXT NOT NULL, PRIMARY KEY(`question_id`))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `pending_flags` (`id` TEXT NOT NULL, `question_id` TEXT NOT NULL, `flagged_at` TEXT NOT NULL, `sent_at` TEXT, PRIMARY KEY(`id`))")
+    }
+}

@@ -87,7 +87,7 @@ class DomainTest {
         val p = samplePages().first()
         assertThrows(ProtocolException::class.java) { p.copy(protocol_version=2).validate() }
         assertThrows(ProtocolException::class.java) { p.copy(parameters=p.parameters.copy(selection_version="future")).validate() }
-        assertThrows(ProtocolException::class.java) { p.copy(parameters=p.parameters.copy(offline_rescheduling=true)).validate() }
+        p.copy(parameters=p.parameters.copy(offline_rescheduling=true)).validate() // H4: la capacidad puede anunciarse
         assertThrows(ProtocolException::class.java) { p.copy(parameters=p.parameters.copy(user_timezone="Unknown/Zone")).validate() }
         assertThrows(ProtocolException::class.java) { p.copy(records=listOf(p.records.first().copy(id="wrong"))).validate() }
     }

@@ -6,6 +6,7 @@ import android.net.Network
 import androidx.lifecycle.*
 import androidx.room.Room
 import es.flashback.mobile.data.local.FlashbackDatabase
+import es.flashback.mobile.data.local.MIGRATION_1_2
 import es.flashback.mobile.data.repository.Repository
 import es.flashback.mobile.security.*
 import es.flashback.mobile.sync.*
@@ -15,7 +16,7 @@ class FlashbackApplication : Application(), DefaultLifecycleObserver {
     lateinit var sync: SyncCoordinator; private set
     override fun onCreate() {
         super<Application>.onCreate()
-        val db = Room.databaseBuilder(this, FlashbackDatabase::class.java, "flashback.db").build()
+        val db = Room.databaseBuilder(this, FlashbackDatabase::class.java, "flashback.db").addMigrations(MIGRATION_1_2).build()
         repository = Repository(db, Preferences(this), TokenVault(this))
         sync = SyncCoordinator(repository)
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)

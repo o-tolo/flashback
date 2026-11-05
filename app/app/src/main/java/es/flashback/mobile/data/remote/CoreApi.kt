@@ -1,6 +1,6 @@
 package es.flashback.mobile.data.remote
 
-import es.flashback.mobile.BuildConfig
+import es.flashback.mobile.domain.FSRS_VERSION
 import io.ktor.client.*
 import io.ktor.client.engine.okhttp.*
 import io.ktor.client.plugins.*
@@ -15,7 +15,7 @@ import java.time.format.DateTimeFormatter
 
 class ApiError(val status: Int, val code: String = "", val retryAfterMs: Long = 0, val invalidIndices: Set<Int> = emptySet()) : Exception(when {
     status == 0 && code == "tls_failure" -> "No se puede validar la conexión TLS del Core. Comprueba el certificado y el nombre del servidor. Las respuestas siguen guardadas."
-    status == 0 -> "Core inaccesible. Comprueba red, URL, HTTPS y certificado. Puedes usar el catálogo local."
+    status == 0 -> "Core inaccesible. Comprueba red, URL y certificado. Puedes usar el catálogo local."
     status == 401 -> "Token desconocido o revocado. Vuelve a conectar; tus respuestas siguen guardadas."
     status == 403 -> "El token no tiene permisos para esta operación."
     status == 409 && code == "scheduler_version_unavailable" -> "Core no dispone de la versión del scheduler. Repara el servidor; las respuestas se conservan."
@@ -27,7 +27,6 @@ class ApiError(val status: Int, val code: String = "", val retryAfterMs: Long = 
 fun normalizeEndpoint(value: String, debugHttp: Boolean): String {
     val uri = try { URI(value.trim()).normalize() } catch (_: Exception) { throw IllegalArgumentException("Introduce una URL absoluta HTTP(S).") }
     require(uri.isAbsolute && uri.scheme in listOf("https", "http") && !uri.host.isNullOrEmpty() && uri.userInfo == null && uri.rawQuery == null && uri.rawFragment == null) { "Usa una URL absoluta HTTP(S), sin credenciales, parámetros ni fragmentos." }
-    require(uri.scheme == "https" || (BuildConfig.DEBUG && debugHttp && uri.host in setOf("localhost", "127.0.0.1", "10.0.2.2"))) { "Usa HTTPS. HTTP de debug requiere autorización explícita y localhost, 127.0.0.1 o 10.0.2.2." }
     return URI(uri.scheme.lowercase(), null, uri.host.lowercase(), uri.port, uri.path.trimEnd('/'), null, null).toASCIIString()
 }
 class CoreApi(val endpoint: String, private val token: String, private val client: HttpClient = transport) {
@@ -78,8 +77,19 @@ class CoreApi(val endpoint: String, private val token: String, private val clien
     }
     suspend inline fun <reified T> parsed(path: String, method: HttpMethod = HttpMethod.Get, body: JsonElement? = null): T = try { wire.decodeFromJsonElement<T>(request(path, method, body)) } catch (e: ApiError) { throw e } catch (e: CancellationException) { throw e } catch (_: Exception) { throw ProtocolException() }
     private fun validated(block: () -> Unit) { try { block() } catch (_: Exception) { throw ProtocolException() } }
-    suspend fun page(bootstrap: Boolean, cursor: String?): SyncPage = parsed<SyncPage>((if (bootstrap) "/sync/bootstrap" else "/sync/changes") + "?limit=100" + (cursor?.let { "&cursor=${it.encodeURLParameter()}" } ?: "")).also { validated { it.validate() } }
+    suspend fun page(bootstrap: Boolean, cursor: String?): SyncPage = parsed<SyncPage>((if (bootstrap) "/sync/bootstrap" else "/sync/changes") + "?limit=100&scheduler_version=$FSRS_VERSION" + (cursor?.let { "&cursor=${it.encodeURLParameter()}" } ?: "")).also { validated { it.validate() } }
+    suspend fun flag(payload: FlagPayload): FlagOutcome = parsed("/flags", HttpMethod.Post, wire.encodeToJsonElement(payload))
     suspend fun overview(): Overview = parsed<Overview>("/stats/overview").also { validated { it.validate() } }
     suspend fun streak(): Streak = parsed<Streak>("/stats/streak").also { validated { it.validate() } }
     suspend fun reviews(payloads: List<ReviewPayload>): List<Outcome> = parsed<Outcomes>("/reviews", HttpMethod.Post, wire.encodeToJsonElement(ReviewBatch(payloads))).outcomes.also { it.forEach(Outcome::validate) }
+}
+
+fun isPrivateOrTailnet(host: String): Boolean {
+    val value = host.lowercase().trimEnd('.').removePrefix("[").removeSuffix("]")
+    if (value == "localhost" || value == "::1" || value.endsWith(".local")) return true
+    val parts = value.split('.')
+    if (parts.size != 4) return false
+    val octets = parts.map { it.toIntOrNull() ?: return false }
+    if (octets.any { it !in 0..255 }) return false
+    return octets[0] == 127 || octets[0] == 10 || (octets[0] == 172 && octets[1] in 16..31) || (octets[0] == 192 && octets[1] == 168) || (octets[0] == 100 && octets[1] in 64..127)
 }

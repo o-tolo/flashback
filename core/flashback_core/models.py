@@ -691,3 +691,16 @@ class EmbeddingState(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     model: Mapped[str] = mapped_column(String)
     dim: Mapped[int] = mapped_column(Integer)
+
+
+## @brief Marca de revisión enviada desde la app (N22): «creo que la respuesta es incorrecta».
+# @details El UUID del cliente hace el alta idempotente. status: pending, accepted o rejected.
+class QuestionFlag(Base):
+    __tablename__ = "question_flags"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    question_id: Mapped[str] = mapped_column(ForeignKey("questions.id", ondelete="CASCADE"), index=True)
+    device_id: Mapped[str] = mapped_column(String, default="")
+    flagged_at: Mapped[datetime] = mapped_column(DateTime)
+    status: Mapped[str] = mapped_column(String, default="pending")
+    batch_job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)

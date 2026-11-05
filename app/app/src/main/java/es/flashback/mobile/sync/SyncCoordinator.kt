@@ -32,6 +32,7 @@ class SyncCoordinator(private val repository: Repository) {
             val api = repository.api()
             status("sending", "Enviando respuestas con sus UUID originales…", 0)
             upload(api, config.serverId)
+            uploadFlags(api)
             val reconcile = store.archives().filter { it.serverId == config.serverId && it.reconciledAt == null }.map { it.id }.toSet()
             var resets = 0
             while (true) {
@@ -99,18 +100,37 @@ class SyncCoordinator(private val repository: Repository) {
             }
         }
     }
+    suspend fun uploadFlags(api: CoreApi) {
+        for (flag in store.flags().filter { it.sentAt == null }) {
+            val result = api.flag(FlagPayload(flag.id, flag.questionId, flag.flaggedAt))
+            requireProtocol(result.id == flag.id && result.status in listOf("recorded", "duplicate", "unknown_question", "conflict") && result.acknowledged == (result.status != "conflict"))
+            if (result.status == "conflict") throw IllegalStateException("La marca de revisión tiene un conflicto de UUID y sigue guardada.")
+            store.putFlag(flag.copy(sentAt = Instant.now().toString()))
+        }
+    }
     private suspend fun applyRecords(generation: String, records: List<SyncRecord>) {
         for (record in records) {
             val previous = store.record(generation, record.entity, record.id)
             if (previous != null && previous.revision >= record.revision) continue
+            if (record.entity == "question" && !record.deleted && previous?.deleted == true) {
+                store.flags().filter { it.questionId == record.id && it.sentAt != null }.forEach { store.deleteFlag(it.id) }
+            }
             val courseId = if (!record.deleted && record.entity == "question") record.question().course_id else 0
             val groupId = if (!record.deleted && record.entity == "course") record.course().review_group_id else 0
             store.putRecord(ReplicaRow(generation, record.entity, record.id, record.revision, record.deleted, courseId, groupId, if (record.deleted) null else record.data.toString()))
         }
     }
+    private suspend fun noteCanonicalRecords(ids: Set<String>, records: List<SyncRecord>) {
+        val questions = records.filter { it.entity == "question" }.map { it.id }.toSet()
+        ids.forEach { id -> store.archive(id)?.let { if (it.questionId in questions) repository.putMeta("canonical_seen:$id", true) } }
+    }
     private suspend fun reconcile(ids: Set<String>, page: SyncPage) {
         ids.forEach { id -> store.archive(id)?.let { row ->
-            if (row.reconciledAt == null) store.putArchive(row.copy(reconciledAt = page.generated_at, countsInUsage = row.state == "acknowledged" && row.outcome?.let { decode<Outcome>(it).status != "unknown_question" } == true))
+            if (row.reconciledAt == null && repository.meta<Boolean>("canonical_seen:$id") == true) {
+                store.putArchive(row.copy(reconciledAt = page.generated_at, countsInUsage = row.state == "acknowledged" && row.outcome?.let { decode<Outcome>(it).status != "unknown_question" } == true))
+                if (store.outbox().none { it.questionId == row.questionId }) store.deleteProvisional(row.questionId)
+                store.deleteMeta("canonical_seen:$id")
+            }
         } }
     }
     suspend fun applyBootstrapPage(expected: Bootstrap, page: SyncPage, reconcileIds: Set<String>) {
@@ -120,6 +140,7 @@ class SyncCoordinator(private val repository: Repository) {
         db.withTransaction {
             requireProtocol(repository.meta<Bootstrap>("bootstrap") == expected)
             applyRecords(expected.generation, page.records)
+            noteCanonicalRecords(reconcileIds, page.records)
             val next = expected.copy(phase = if (expected.phase == "bootstrap" && !page.has_more) "changes" else expected.phase,
                 cursor = if (expected.phase == "bootstrap" && !page.has_more) page.changes_cursor else page.next_cursor, pages = expected.pages + 1, records = expected.records + page.records.size)
             if (expected.phase == "changes" && !page.has_more) {
@@ -133,6 +154,7 @@ class SyncCoordinator(private val repository: Repository) {
         db.withTransaction {
             requireProtocol(repository.meta<ReplicaMeta>("replica") == expected)
             applyRecords(expected.activeGeneration, page.records)
+            noteCanonicalRecords(reconcileIds, page.records)
             repository.putMeta("replica", expected.copy(cursor = page.next_cursor, parameters = page.parameters, daily_usage = page.daily_usage, generated_at = page.generated_at, syncedAt = if (page.has_more) expected.syncedAt else Instant.now().toString()))
             if (!page.has_more) reconcile(reconcileIds, page)
         }

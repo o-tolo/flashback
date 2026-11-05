@@ -110,11 +110,13 @@ private fun NavHostController.tab(path: String) { navigate(path) { popUpTo("home
                 Text("${plan?.items?.size ?: 0} disponibles · ${plan?.due ?: 0} vencidas · ${plan?.fresh ?: 0} nuevas")
                 Text("Cupo restante: ${plan?.usage?.dailyRemaining ?: "—"} · ${if (plan?.usage?.provisional == true) "provisional" else "último snapshot"}")
                 Button(onClick = { nav.navigate(data.currentSession?.let { "study/${it.id}" } ?: "prepare") }) { Text(if (data.currentSession != null) "Continuar mi sesión" else "Preparar repaso") }
-                Text("La selección usa el último catálogo. FSRS se confirma exclusivamente en Core.")
+                Text("La selección usa el estado guardado en el dispositivo; el Core lo confirma al sincronizar.")
             }
             Panel {
-                Text("Racha confirmada: ${data.streak?.streak ?: "—"} días")
-                Text("${data.streak?.today_reviews ?: 0} / ${data.streak?.goal ?: data.meta?.parameters?.daily_review_goal ?: "—"} reseñas en Core")
+                data.meta?.let { meta ->
+                    val usage = es.flashback.mobile.data.repository.effectiveUsage(meta, data.outbox, data.history, java.time.Instant.now())
+                    Text("${usage.reviews} / ${meta.parameters.daily_review_goal} repasos hoy · racha local: ${data.localStreak} días")
+                }
                 data.overview?.let { Text("${it.global.questions_reviewed_today} preguntas distintas · ${it.global.due} vencidas antes de cuotas · cobertura ${(it.global.coverage.ratio * 100).toInt()}%\nCalculado: ${it.calculated_at}") }
             }
             Text("Copia local · última conciliación: ${data.meta?.syncedAt ?: "pendiente"}")
@@ -128,16 +130,16 @@ private fun NavHostController.tab(path: String) { navigate(path) { popUpTo("home
 @Composable private fun Connect(data: Dashboard, vm: FlashbackViewModel, nav: NavHostController) {
     var endpoint by rememberSaveable { mutableStateOf(data.settings.endpoint.ifEmpty { "https://" }) }
     var token by remember { mutableStateOf("") }
-    var http by rememberSaveable { mutableStateOf(data.settings.debugHttp) }
+    val http = true
     var identity by rememberSaveable { mutableStateOf("") }
     val busy by vm.busy.collectAsStateWithLifecycle()
     DisposableEffect(Unit) { onDispose { token = "" } }
     Page("Conectar a Flashback") {
         Field(endpoint, { endpoint = it; identity = "" }, "URL absoluta de la API")
         Field(token, { token = it }, "Token review", password = true)
-        Text("HTTPS con certificado confiable. El token review se cifra con Android Keystore y queda fuera de respaldos y exportaciones.")
-        if (BuildConfig.DEBUG) Check("Permitir HTTP local de debug explícitamente", http) { http = it }
-        Text("Emulador: http://10.0.2.2:8000. Por USB: adb reverse tcp:8000 tcp:8000 y http://127.0.0.1:8000. En teléfono, localhost apunta al propio teléfono. LAN/VPN: usa HTTPS. Conserva /api si tu proxy lo requiere.")
+        Text("Admite HTTP para Tailscale y HTTPS. El token review se cifra con Android Keystore.")
+        if (runCatching { java.net.URI(endpoint).host?.let { !es.flashback.mobile.data.remote.isPrivateOrTailnet(it) } == true }.getOrDefault(false)) Text("Aviso: el destino no es privado ni pertenece a la tailnet.")
+        Text("Emulador: http://10.0.2.2:8000. Por USB: adb reverse tcp:8000 tcp:8000 y http://127.0.0.1:8000. En teléfono, localhost apunta al propio teléfono. LAN/VPN: configura la URL del Core. Conserva /api si tu proxy lo requiere.")
         if (data.settings.endpoint.isNotEmpty() && endpoint.trimEnd('/') != data.settings.endpoint) {
             Text("Core v1 no publica identidad estable. Verifica que no mezclas dos instalaciones.")
             Check("Confirmo que ambas direcciones son el mismo Core; conservar vinculación", identity == "same") { identity = if (it) "same" else "" }
@@ -206,7 +208,8 @@ private fun NavHostController.tab(path: String) { navigate(path) { popUpTo("home
                 else Panel {
                     Text(if (item.correct == true) "✓ Respuesta correcta" else "Esta vez no. Seguimos aprendiendo.", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     Markdown(item.question.payload.explanation)
-                    Text("Respuesta guardada en este dispositivo. La planificación se confirma al conciliar con Core.")
+                    Text("Respuesta guardada. La planificación local se confirma al sincronizar con Core.")
+                    TextButton(enabled = !busy, onClick = { vm.flag(session) }) { Text("Marcar para revisión") }
                     Button(enabled = !busy, onClick = { vm.advance(session) }) { Text(if (session.current+1 == session.items.size) "Ver resultados" else "Siguiente") }
                 }
             }
@@ -220,7 +223,7 @@ private fun NavHostController.tab(path: String) { navigate(path) { popUpTo("home
             Panel {
                 Text("Sesión ${if (session.state == "completed") "terminada" else "guardada"}", style = MaterialTheme.typography.titleLarge)
                 Text("${answered.count { it.correct == true }} aciertos de ${answered.size} · ${answered.count { it.correct == false }} errores · ${answered.sumOf { it.elapsedMs }/1000} s efectivos")
-                Text("Resultados locales provisionales. No actualizan por sí solos FSRS ni la racha de Core.")
+                Text("Resultados guardados en el dispositivo; Core confirma el historial al sincronizar.")
                 Button(onClick = vm::synchronize) { Text("Sincronizar resultados") }
                 answered.forEach { item ->
                     val pending = data.outbox.firstOrNull { it.id == item.reviewId }

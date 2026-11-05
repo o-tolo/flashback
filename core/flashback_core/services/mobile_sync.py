@@ -37,14 +37,16 @@ PROTOCOL_VERSION = 1
 # @param scheduler Planificador con version y, opcionalmente, pesos iterables en w.
 # @return Diccionario con scheduler_version, weights, los ajustes de settings
 # indicados y los valores fijos descritos, usado para calcular la huella.
-def parameters(settings, scheduler):
+def parameters(settings, scheduler, app_scheduler_version=None):
     return {"scheduler_version": scheduler.version, "weights": list(getattr(scheduler, "w", DEFAULT_WEIGHTS)),
             "desired_retention": 0.9, "user_timezone": settings.user_timezone,
             "new_questions_per_day": settings.new_questions_per_day,
             "daily_question_budget": settings.daily_question_budget,
             "daily_review_goal": settings.daily_review_goal,
             "distractors_shown": settings.distractors_shown,
-            "selection_version": "weighted-finish-v1", "offline_rescheduling": False}
+            "selection_version": "weighted-finish-v1",
+            # C4: la app solo replanifica en local si comparte la versión del planificador del Core.
+            "offline_rescheduling": app_scheduler_version == scheduler.version}
 
 
 ## @brief Calcula la huella SHA-256 de los parámetros de réplica.
@@ -55,7 +57,9 @@ def parameters(settings, scheduler):
 # @exception TypeError Si hay valores no serializables o claves que no se pueden ordenar.
 # @exception ValueError Si la serialización encuentra referencias circulares.
 def _fingerprint(params):
-    return hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()
+    # offline_rescheduling depende del cliente que pregunta, no de la configuración del Core: no invalida cursores.
+    stable = {key: value for key, value in params.items() if key != "offline_rescheduling"}
+    return hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()
 
 
 ## @brief Serializa y firma la posición de una lectura de sincronización.
@@ -189,12 +193,12 @@ def project_record(row, settings: Settings) -> SyncRecord:
 # @note Presupone kind y limit válidos y la fila SyncMeta existente; propaga los
 # errores de snapshots y configuración. El llamador debe cerrar la transacción abierta.
 def read_page(session: Session, settings: Settings, scheduler, kind: str,
-              cursor: str | None, limit: int) -> SyncPage:
+              cursor: str | None, limit: int, app_scheduler_version: str | None = None) -> SyncPage:
     # Fijamos el snapshot con BEGIN; en sqlite3 legacy un SELECT aislado no basta.
     session.execute(text("BEGIN"))
     meta = session.get(SyncMeta, 1)
     # Calculamos config a partir de los parámetros publicados en la página.
-    params = parameters(settings, scheduler)
+    params = parameters(settings, scheduler, app_scheduler_version)
     config = _fingerprint(params)
     # Recuperamos el mayor seq visible, o cero si todavía no hay cambios.
     maximum = session.execute(text("SELECT COALESCE(MAX(seq),0) FROM sync_changes")).scalar_one()

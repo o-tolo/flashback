@@ -24,6 +24,7 @@ class MCQPayload(BaseModel):
     distractors: list[str]
     ## @brief Explica la solución de statement y answer sin consultar al Core.
     explanation: str
+    payload_version: int = 1
 
 
 ## @brief Publica el estado canónico FSRS de una pregunta replicada al móvil.
@@ -172,7 +173,7 @@ class PlanningParameters(BaseModel):
     selection_version: str
     ## @brief Desactiva la reprogramación FSRS persistente sin conexión.
     # @details Solo admite False; el cliente registra respuestas pendientes y recibe el estado canónico del Core.
-    offline_rescheduling: Literal[False]
+    offline_rescheduling: bool
 
 
 ## @brief Publica el consumo canónico y los cupos restantes del día local.

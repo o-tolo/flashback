@@ -109,8 +109,76 @@ class RepositoryTest {
         val meta=repository.meta<ReplicaMeta>("replica")!!
         coordinator.applyDeltaPage(meta,samplePages().last().copy(records=emptyList(),next_cursor="more",has_more=true),setOf(id))
         assertNull(repository.store.archive(id)!!.reconciledAt)
-        coordinator.applyDeltaPage(repository.meta<ReplicaMeta>("replica")!!,samplePages().last().copy(records=emptyList(),next_cursor="done",has_more=false),setOf(id))
+        val question = samplePages().flatMap { it.records }.first { it.entity == "question" && it.id == session.items[0].question.id }
+        coordinator.applyDeltaPage(repository.meta<ReplicaMeta>("replica")!!,samplePages().last().copy(records=listOf(question.copy(revision=question.revision + 100)),next_cursor="done",has_more=false),setOf(id))
         assertNotNull(repository.store.archive(id)!!.reconciledAt); assertTrue(repository.store.archive(id)!!.countsInUsage)
+    }
+    @Test fun thirtyDaysWithoutCore() = runBlocking {
+        val original = repository.meta<ReplicaMeta>("replica")!!
+        val parameters = original.parameters.copy(offline_rescheduling = true, daily_review_goal = 1, daily_question_budget = 500, new_questions_per_day = 500)
+        val start = Instant.parse("2027-01-01T12:00:00Z")
+        val usage = DailyUsage("2027-01-01", 0, 0, 500, 500)
+        repository.putMeta("replica", original.copy(parameters = parameters, daily_usage = usage))
+        val source = repository.store.records(original.activeGeneration).first { it.entity == "question" && !it.deleted }
+        val template = decode<Question>(source.json!!)
+        repeat(100) {
+            val id = UUID.randomUUID().toString()
+            val q = template.copy(id = id, state = QuestionState(0.0, 0.0, null, "new", 0, 0, null))
+            repository.store.putRecord(source.copy(id = id, json = wire.encodeToString(q)))
+        }
+        repeat(30) { day ->
+            val at = start.plusSeconds(day * 86400L)
+            val session = repository.createSession(Criteria(limit = 1), at)
+            val item = session.items.single()
+            val chosen = if (day % 4 == 0) item.options.first { it.id != item.correctOptionId }.id else item.correctOptionId
+            repository.answer(session.id, 0, chosen, if (day % 3 == 0) 15000 else 5000, at)
+            repository.advance(session.id, 0)
+            assertTrue(repository.plan(Criteria(limit = 500), at).items.none { it.question.id == item.question.id })
+            assertEquals((day + 1).toLong(), localStreak(repository.meta("replica")!!, repository.store.outbox(), emptyList(), null, at))
+            assertEquals(1L, effectiveUsage(repository.meta("replica")!!, repository.store.outbox(), emptyList(), at).reviews)
+        }
+        assertEquals(30, repository.store.outbox().size)
+    }
+    @Test fun flagSurvivesRestartAndIsSentOnce() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val name = "flags-restart.db"
+        context.deleteDatabase(name)
+        var disk = Room.databaseBuilder(context, FlashbackDatabase::class.java, name).allowMainThreadQueries().build()
+        val meta = repository.meta<ReplicaMeta>("replica")!!
+        val first = Repository(disk, repository.preferences, repository.vault)
+        first.putMeta("replica", meta)
+        first.putMeta("binding", "server")
+        repository.store.records(meta.activeGeneration).forEach { first.store.putRecord(it) }
+        val session = first.createSession(Criteria(limit = 1))
+        first.answer(session.id, 0, "correct", 5000)
+        first.flag(session.id, 0)
+        val flag = first.store.flags().single()
+        disk.close()
+        disk = Room.databaseBuilder(context, FlashbackDatabase::class.java, name).addMigrations(MIGRATION_1_2).allowMainThreadQueries().build()
+        try {
+            val reopened = Repository(disk, repository.preferences, repository.vault)
+            assertEquals(flag, reopened.store.flags().single())
+            assertTrue(reopened.plan(Criteria(limit = 500)).items.none { it.question.id == flag.questionId })
+            var calls = 0
+            val api = CoreApi("https://test.invalid", "test", HttpClient(MockEngine { request ->
+                calls++
+                val payload = decode<FlagPayload>((request.body as io.ktor.http.content.TextContent).text)
+                assertEquals(flag.id, payload.id)
+                respond(wire.encodeToString(FlagOutcome(flag.id, "recorded", true, "flagged")), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }))
+            val sync = SyncCoordinator(reopened)
+            sync.uploadFlags(api); sync.uploadFlags(api)
+            assertEquals(1, calls)
+            assertNotNull(reopened.store.flags().single().sentAt)
+        } finally { disk.close(); context.deleteDatabase(name) }
+    }
+    @Test fun differentSchedulerVersionQueuesWithoutRescheduling() = runBlocking {
+        val meta = repository.meta<ReplicaMeta>("replica")!!
+        repository.putMeta("replica", meta.copy(parameters = meta.parameters.copy(scheduler_version = "other", offline_rescheduling = true)))
+        val session = repository.createSession(Criteria(limit = 1))
+        repository.answer(session.id, 0, "correct", 5000)
+        assertEquals(1, repository.store.outbox().size)
+        assertNull(repository.store.provisional(session.items[0].question.id))
     }
     @Test fun tombstoneSkipsUnansweredButPreservesAnsweredSnapshot() = runBlocking {
         val s=repository.createSession(Criteria(limit=2)); repository.answer(s.id,0,"correct",20)

@@ -32,9 +32,10 @@ router = APIRouter(prefix="/sync", tags=["mobile-sync"], dependencies=[Depends(r
 @router.get("/bootstrap", response_model=SyncPage,
             responses={400: {"description": "Cursor inválido"}, 410: {"description": "Repetir bootstrap"}})
 def bootstrap(cursor: str | None = Query(None, max_length=2048), limit: int = Query(100, ge=1, le=500),
+              scheduler_version: str | None = Query(None, max_length=80),
               session: Session = Depends(get_session), settings: Settings = Depends(get_settings),
               scheduler: Scheduler = Depends(get_scheduler)):
-    return read_page(session, settings, scheduler, "bootstrap", cursor, limit)
+    return read_page(session, settings, scheduler, "bootstrap", cursor, limit, scheduler_version)
 
 
 ## @brief Descarga modificaciones posteriores al cursor aplicado por el cliente.
@@ -52,6 +53,7 @@ def bootstrap(cursor: str | None = Query(None, max_length=2048), limit: int = Qu
 @router.get("/changes", response_model=SyncPage,
             responses={400: {"description": "Cursor inválido o ausente"}, 410: {"description": "Repetir bootstrap"}})
 def changes(cursor: str = Query(..., max_length=2048), limit: int = Query(100, ge=1, le=500),
+            scheduler_version: str | None = Query(None, max_length=80),
             session: Session = Depends(get_session), settings: Settings = Depends(get_settings),
             scheduler: Scheduler = Depends(get_scheduler)):
-    return read_page(session, settings, scheduler, "changes", cursor, limit)
+    return read_page(session, settings, scheduler, "changes", cursor, limit, scheduler_version)

@@ -1,5 +1,7 @@
 package es.flashback.mobile.data.remote
 
+import es.flashback.mobile.domain.DEFAULT_FAST_MS
+import es.flashback.mobile.domain.DEFAULT_SLOW_MS
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.time.*
@@ -40,9 +42,9 @@ fun day(value: String) { requireProtocol(Regex("\\d{4}-\\d{2}-\\d{2}").matches(v
 @Serializable data class Question(val id: String, val course_id: Long, val type: String, val status: String, val payload: QuestionText, val state: QuestionState) {
     fun validate() { uuid(id); identity(course_id); requireProtocol(type == "mcq" && status == "active"); state.validate() }
 }
-@Serializable data class Parameters(val scheduler_version: String, val weights: List<Double>, val desired_retention: Double, val user_timezone: String, val new_questions_per_day: Long, val daily_question_budget: Long, val daily_review_goal: Long, val distractors_shown: Int, val selection_version: String, val offline_rescheduling: Boolean) {
+@Serializable data class Parameters(val scheduler_version: String, val weights: List<Double>, val desired_retention: Double, val user_timezone: String, val new_questions_per_day: Long, val daily_question_budget: Long, val daily_review_goal: Long, val distractors_shown: Int, val selection_version: String, val offline_rescheduling: Boolean, val fsrs_fast_ms: Long = DEFAULT_FAST_MS, val fsrs_slow_ms: Long = DEFAULT_SLOW_MS) {
     fun validate() {
-        requireProtocol(scheduler_version == "flashback-fsrs-5-v1" && selection_version == "weighted-finish-v1" && !offline_rescheduling)
+        requireProtocol(scheduler_version.isNotEmpty() && selection_version == "weighted-finish-v1")
         requireProtocol(weights.size == 19 && weights.all { it.isFinite() } && desired_retention.isFinite() && desired_retention in 0.0..1.0)
         requireProtocol(runCatching { ZoneId.of(user_timezone) }.isSuccess); count(new_questions_per_day); count(daily_question_budget); count(daily_review_goal); requireProtocol(distractors_shown in 1..100)
     }
@@ -99,3 +101,6 @@ fun day(value: String) { requireProtocol(Regex("\\d{4}-\\d{2}-\\d{2}").matches(v
     fun validate() { listOf(streak, active_days_streak, goal, today_reviews).forEach(::count); day(local_date); instant(calculated_at); ZoneId.of(timezone) }
 }
 inline fun <reified T> decode(value: String): T = try { wire.decodeFromString<T>(value) } catch (_: Exception) { throw ProtocolException() }
+
+@Serializable data class FlagPayload(val id: String, val question_id: String, val flagged_at: String)
+@Serializable data class FlagOutcome(val id: String, val status: String, val acknowledged: Boolean, val question_status: String? = null)

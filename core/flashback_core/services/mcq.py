@@ -56,6 +56,7 @@ def validate_mcq(item: object, settings: Settings) -> dict:
         "distractors": [value.strip() for value in distractors][:settings.distractors_stored],
         "explanation": explanation.strip(),
     }
+    payload["payload_version"] = item.get("payload_version", 1)
     for key in ("kind", "difficulty"):  # metadatos para estadísticas; la app no los usa
         if key in item:
             payload[key] = item[key]

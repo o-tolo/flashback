@@ -19,6 +19,7 @@ import io.noties.markwon.ext.tables.TablePlugin
 import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import java.util.concurrent.Executors
 
+// Markwon y JLatexMath renderizan Markdown y fórmulas en el dispositivo (spike S7).
 private val mathExecutor = Executors.newFixedThreadPool(2)
 
 fun compatibleMath(source: String): String {
@@ -59,6 +60,6 @@ fun compatibleMath(source: String): String {
     }, update = { view ->
         view.setTextColor(color); view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, textPx)
         val key = Triple(text,color,textPx)
-        if (view.tag != key) { markwon.setMarkdown(view, compatibleMath(text)); view.tag = key }
+        if (view.tag != key) { runCatching { markwon.setMarkdown(view, compatibleMath(text)) }.onFailure { view.text = text }; view.tag = key }
     })
 }
