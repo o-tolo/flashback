@@ -799,6 +799,22 @@ class EmbeddingState(Base):
     dim: Mapped[int] = mapped_column(Integer)
 
 
+class BackupRun(Base):
+    __tablename__ = "backup_runs"
+    __table_args__ = (
+        CheckConstraint("kind IN ('db', 'questions', 'reviews')", name="backup_run_kind"),
+        CheckConstraint("status IN ('ok', 'error')", name="backup_run_status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String)
+    path: Mapped[str] = mapped_column(Text)
+    bytes: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 ## @brief Marca de revisión enviada desde la app (N22): «creo que la respuesta es incorrecta».
 # @details El UUID del cliente hace el alta idempotente. status: pending, accepted o rejected.
 class QuestionFlag(Base):

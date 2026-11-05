@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Ajustes{% endblock %}
+{% block content %}
+<h1>Ajustes</h1>
+<section><h2>Copias de seguridad</h2>
+{% for kind, item in backups.items() %}
+<div {% if item.stale %}class="alert" role="alert"{% endif %}>
+  <strong>{{ kind }}</strong>:
+  {% if item.run %}{{ item.run.created_at }} UTC · hace {{ '%.1f'|format(item.age_hours) }} h · {{ item.run.path }}{% else %}sin copia registrada{% endif %}
+  {% if item.stale %} — Aviso: copia atrasada o inexistente{% endif %}
+</div>
+{% endfor %}
+<form action="/ui/settings/backup" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Copia ahora</button></form>
+</section>
+<section><h2>Dispositivos</h2><ul>{% for token, role in devices %}<li>{{ token }} · {{ role }}</li>{% else %}<li>No hay dispositivos configurados.</li>{% endfor %}</ul></section>
+<section><h2>Versiones</h2><dl>{% for name, value in versions.items() %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}</dl></section>
+<section><h2>Configuración efectiva</h2>{% for group, entries in groups.items() %}<details><summary>{{ group }}</summary><dl>{% for name, value in entries %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}</dl></details>{% endfor %}</section>
+{% endblock %}

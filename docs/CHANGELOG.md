@@ -4,6 +4,32 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## H8 — Despliegue, operación y copias (2026-11-06)
+
+**Hecho**
+- Copias (N28, `services/backup.py`, tabla `backup_runs`, migración `0007`): volcado JSONL de preguntas en cada alta o cambio (con `format_version`, limitado por `BACKUP_QUESTIONS_MIN_INTERVAL_S`, rotación `BACKUP_QUESTIONS_KEEP`), `reviews.jsonl` de solo añadir e idempotente por id, y copia coherente de la base de datos con la API de backup de SQLite (spike S3: escrituras concurrentes) comprobada al arrancar y en cada petición, en un hilo en segundo plano, cada `BACKUP_DB_INTERVAL_H` (72 h).
+- CLI `flashback-core`: `doctor`, `migrate`, `backup`, `restore` (restaura la BD, reaplica los repasos que falten desde `reviews.jsonl` y recalcula el estado FSRS por replay), `reindex-embeddings` (pendiente desde H1) y `devices add|list`.
+- Pantalla de Ajustes (nº 11): configuración efectiva en solo lectura, dispositivos con token enmascarado, versiones, estado de las copias y **aviso si la última copia es más antigua que `BACKUP_STALE_WARN_H`**, con botón «Copia ahora».
+- `deploy/install.sh` (Debian 13 y Linux Mint 22; idempotente, tokens mostrados una vez, archivos de configuración con permisos 600), unidades systemd de usuario (Core con reinicio; Worker sin habilitar, porque la GPU solo se usa cuando el usuario lo decide), `deploy/docker/` (Core opcional), perfiles de ejemplo del Worker, y los documentos `docs/INSTALL.md`, `docs/NETWORK.md` (Tailscale), `docs/BACKUP.md` y `docs/SPIKE-S3.md`.
+- Pruebas: Core 379, Worker 33.
+
+**Aceptación (2026-11-06)**
+- Instalación desde cero en un contenedor `debian:13` limpio (Python 3.13.5) con `deploy/install.sh --yes --no-systemd --with-worker`: crea el entorno, migra 0001→0007, crea los tokens y `doctor` sale sin errores (solo avisos esperados: sin copias aún y sin servidor de embeddings).
+- Restauración: con el Core en marcha se registró un repaso, se hizo una copia, se registró otro repaso posterior, se **destruyó la base de datos** y se restauró: `integrity_check` correcto, los dos repasos presentes (el posterior a la copia se recuperó desde `reviews.jsonl`) y el estado de cada pregunta intacto; `doctor` volvió a salir en verde y el aviso de copias se limpió.
+
+**Pendiente / límites**
+- No se probó con systemd real (la prueba usó `--no-systemd`; las unidades se validaron con `systemd-analyze verify`), ni en Mint 22, ni con la imagen Docker del Core, ni con `shellcheck` (no instalado).
+- La marca de volcado de preguntas pendiente vive en memoria: un cierre brusco puede perder el último volcado agrupado (los datos siguen en SQLite). Si falla la escritura de `reviews.jsonl` se registra el error y no se reintenta automáticamente. El cerrojo de copias protege los hilos de un proceso, no varias instancias del Core.
+- El alta de dispositivos desde la UI (opcional) no se hizo: se hace con `flashback-core devices add`.
+- `docs/SPIKE-S3.md` y `docs/BACKUP.md` son breves.
+- Las copias se guardan en el mismo `DATA_DIR`: protegen frente a corrupción, no frente a la pérdida del disco; falta la copia fuera del equipo.
+
+**Decisiones tomadas (Propuesto → a confirmar)**
+- Volcado de preguntas con límite de ritmo (60 s) en lugar de un volumen por cada cambio individual.
+- El instalador reutiliza los dispositivos existentes de `devices.conf` en vez de regenerar tokens.
+
+**Dependencias nuevas:** ninguna.
+
 ## H7 — Marcas, Codex y estadísticas (2026-11-06)
 
 **Hecho**

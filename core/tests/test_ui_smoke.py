@@ -116,3 +116,17 @@ def test_quality_screens_and_forced_batch(client, session, settings):
     job = session.scalar(select(Job).where(Job.type == 'verify_flagged'))
     assert job is not None and job.payload['flag_ids'] == [pending_id]
     assert session.get(QuestionFlag, pending_id).batch_job_id == job.id
+
+
+def test_settings_warns_about_stale_backups(client, session):
+    from datetime import timedelta
+    from flashback_core.models import BackupRun, utcnow
+    session.add(BackupRun(kind="questions", path="backups/questions/antigua.jsonl", bytes=1,
+                          status="ok", created_at=utcnow() - timedelta(hours=200)))
+    session.commit()
+    login_response = client.get("/ui/login")
+    client.post("/ui/login", data={"csrf": csrf(login_response), "token": "tok-admin"})
+    response = client.get("/ui/settings")
+    assert response.status_code == 200
+    assert "Aviso: copia atrasada" in response.text
+    assert "tok-admin" not in response.text

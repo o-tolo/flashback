@@ -40,6 +40,7 @@ def make_engine(settings: Settings) -> Engine:
         dbapi_conn.execute("PRAGMA foreign_keys=ON")
         dbapi_conn.execute("PRAGMA synchronous=NORMAL")
 
+    engine.flashback_settings = settings
     return engine
 
 
@@ -49,7 +50,10 @@ def make_engine(settings: Settings) -> Engine:
 # @param engine Motor SQLAlchemy conectado a SQLite con los hooks de conexión del Core.
 # @return Factoría sessionmaker asociada al motor recibido.
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:
-    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    from .services.backup import install_question_events
+    install_question_events(factory, engine.flashback_settings)
+    return factory
 
 
 ## @brief Reserva el escritor SQLite si todavía no existe una transacción real.

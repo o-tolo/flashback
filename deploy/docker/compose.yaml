@@ -1,0 +1,12 @@
+services:
+  core:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    ports:
+      - "${FLASHBACK_BIND_HOST:-127.0.0.1}:${FLASHBACK_PORT:-8000}:8000"
+    volumes:
+      - flashback-data:/data
+    restart: unless-stopped
+volumes:
+  flashback-data:

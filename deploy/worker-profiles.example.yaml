@@ -1,0 +1,25 @@
+# Copia a ~/.config/flashback/worker-profiles.yaml y ajusta el servidor local.
+# El YAML prevalece sobre LLM_BASE_URL; sin YAML el Worker usa esa variable.
+profiles:
+  generate:
+    backend: local
+    model: qwen3.6-35b-a3b
+    params: {temperature: 0.3}
+    enable_thinking: true
+  build:
+    backend: local
+    params: {temperature: 0.1}
+    enable_thinking: true
+  verify:
+    backend: local  # Cambiar a codex para usar el revisor externo.
+    params: {temperature: 0.0}
+    enable_thinking: true
+backends:
+  local:
+    type: openai_chat
+    base_url: http://127.0.0.1:8080/v1
+  # codex:
+  #   type: codex_cli
+  #   model: nombre-del-modelo
+  # Codex requiere la CLI instalada y autenticada y envía contenido fuera del equipo.
+  # El Worker invoca codex exec con sandbox read-only.

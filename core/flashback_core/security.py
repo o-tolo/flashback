@@ -23,6 +23,12 @@ PUBLIC_PATHS = ("/health",)
 UI_PREFIXES = ("/ui",)
 
 
+def mask_token(token: str) -> str:
+    if len(token) <= 4:
+        return "••••"
+    return token[:4] + "…" if len(token) <= 12 else token[:4] + "…" + token[-4:]
+
+
 ## @brief Lee la correspondencia entre tokens y roles desde devices.conf.
 # @details Lee pares token/rol, omite comentarios y líneas vacías y rechaza roles desconocidos. Si falta el
 # archivo, devuelve un diccionario vacío.

@@ -25,3 +25,7 @@ La navegación «Fuentes» reúne los originales de las asignaturas. Permite sub
 ### Constructor
 
 La estructura automática conserva la de una única fuente base y es libre con varias. La propuesta de modo se actualiza al seleccionar fuentes; puede forzarse otro modo. La integración requiere un apunte generado y fuentes nuevas; actualiza el apunte existente y puede afectar a sus preguntas. En `outline_ready` se pueden editar títulos y objetivos, asignar unidades a temas o descartarlas con motivo antes de aprobar. Las cifras por paso cuentan los trabajos ya creados; los pasos de lint y cierre pueden ejecutarse sin trabajo propio. La ETA suma las medianas históricas por tipo de los trabajos pendientes conocidos, no de pasos futuros. El informe presenta los datos disponibles del servicio, el tiempo real y la estimación del plan por 100 páginas. «Mejorar con IA» en un apunte con lint de aviso o error crea una síntesis con estructura preservada; si no tiene fuente base registrada, se crea a partir del Markdown actual.
+
+## Ajustes y copias
+
+`/ui/settings` muestra configuración efectiva de solo lectura, dispositivos con token enmascarado, versiones y antigüedad de las últimas copias. Una copia inexistente o más antigua que `BACKUP_STALE_WARN_H` muestra un aviso. «Copia ahora» crea una instantánea SQLite y un volcado de preguntas y requiere la sesión administrativa y CSRF. Las copias viven bajo DATA_DIR; la recuperación y sus límites se describen en [BACKUP.md](BACKUP.md).

@@ -30,7 +30,7 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     from flashback_core.db import make_engine
 
-    engine = make_engine(Settings())
+    engine = make_engine(config.attributes.get("settings") or Settings())
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():

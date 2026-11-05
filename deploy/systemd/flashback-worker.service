@@ -1,0 +1,12 @@
+[Unit]
+Description=Flashback Worker (inicio manual)
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=@CONFIG_DIR@/worker.env
+ExecStart="@PREFIX@/bin/python" -m flashback_worker
+Restart=no
+
+[Install]
+WantedBy=default.target

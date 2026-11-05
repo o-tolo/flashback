@@ -1,0 +1,5 @@
+# S3: copia SQLite en WAL con escrituras concurrentes
+
+Resultado: **sí**, mediante `sqlite3.Connection.backup` desde una conexión de solo lectura a un archivo temporal que después se publica con rename. La API obtiene una instantánea coherente sin detener al escritor. Los archivos físicos de las tablas virtuales vec0 forman parte de SQLite y se copian con ella; para abrirlas debe cargarse sqlite-vec. Si hay incompatibilidad de versión o modelo se pueden invalidar y reconstruir con `reindex-embeddings`.
+
+Prueba reproducible: `cd core && pytest -q tests/test_backup_h8.py::test_copy_concurrent_reviews_and_restore`. Un hilo confirma lotes de repasos y actualiza sus estados FSRS mientras otro crea la copia. La prueba carga sqlite-vec, exige `PRAGMA integrity_check = ok`, compara el número de repasos con `reps` en la instantánea, restaura la copia y añade desde el diario los repasos posteriores, verificando el estado reconstruido. El resultado demuestra coherencia transaccional para este escenario; no prueba protección ante pérdida del disco ni interrupciones de energía.

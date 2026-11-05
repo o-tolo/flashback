@@ -80,6 +80,7 @@ def apply_reviews(
 ) -> list[ReviewOutcome]:
     # Reservamos la escritura antes de comprobar UUID y estados del lote.
     session.execute(text("BEGIN IMMEDIATE"))
+    accepted = []
     outcomes: list[ReviewOutcome] = []
     affected = set()
     seen = {}
@@ -109,7 +110,7 @@ def apply_reviews(
             continue
 
         rating = map_rating(bool(item["correct"]), int(item["elapsed_ms"]), settings)
-        session.add(ReviewLog(
+        review = ReviewLog(
             id=review_id,
             question_id=question_id,
             rating=rating,
@@ -118,7 +119,9 @@ def apply_reviews(
             reviewed_at=reviewed_at,
             received_at=utcnow(),
             scheduler_version=getattr(scheduler, "version", "flashback-fsrs-5-v1"),
-        ))
+        )
+        session.add(review)
+        accepted.append(review)
         # Hacemos visible este UUID a la siguiente entrada, con autoflush desactivado.
         session.flush()
         affected.add(question_id)
@@ -129,6 +132,8 @@ def apply_reviews(
         for key, value in vars(replay_question(session, question_id, scheduler)).items():
             setattr(state_row, key, value)
     session.commit()
+    from .backup import append_reviews
+    append_reviews(settings, accepted)
     return outcomes
 
 

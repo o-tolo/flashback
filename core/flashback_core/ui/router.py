@@ -22,7 +22,7 @@ from ..deps import get_session
 from ..errors import ApiError
 from ..models import Course, Document, DocumentChunk, GenerationRun, Job, Question, QuestionFlag, Tag, Verification
 from ..routers import courses, operations, queue
-from ..security import load_devices
+from ..security import load_devices, mask_token
 from ..services.generation import generate_more, generation_payload
 from ..services.flag_review import force_flag_batch
 from ..services.ingest import enqueue_generation, ingest_document
@@ -719,3 +719,62 @@ def document_improve(document_id: int, request: Request, form=Depends(csrf), ses
     except (ApiError, HTTPException, ValueError, OSError, NotImplementedError) as exc:
         session.rollback()
         return error(request, exc)
+
+
+@router.get("/settings")
+def settings_page(request: Request, session: Session = Depends(get_session)):
+    import sqlite3
+    import sys
+    from importlib.metadata import PackageNotFoundError, version
+    from urllib.parse import urlsplit, urlunsplit
+    from sqlalchemy import text
+    from ..scheduler.fsrs import FSRSScheduler
+    from ..services.backup import backup_status
+
+    settings = request.app.state.settings
+    values = settings.model_dump(mode="json")
+    groups = {}
+    for key, value in values.items():
+        if any(secret in key.lower() for secret in ("token", "secret", "password", "api_key")):
+            # Los límites en tokens no son credenciales.
+            if "tokens" not in key.lower():
+                continue
+        if isinstance(value, str) and key.endswith("_url"):
+            parsed = urlsplit(value)
+            if parsed.username or parsed.password or parsed.query or parsed.fragment:
+                host = parsed.hostname or ""
+                if parsed.port:
+                    host += f":{parsed.port}"
+                value = urlunsplit((parsed.scheme, host, parsed.path, "", ""))
+        group = key.split("_", 1)[0].upper()
+        groups.setdefault(group, []).append((key.upper(), value))
+    try:
+        schema = session.execute(text("SELECT version_num FROM alembic_version")).scalar() or "desconocida"
+    except Exception:
+        session.rollback()
+        schema = "no registrada"
+    try:
+        core_version = version("flashback-core")
+    except PackageNotFoundError:
+        core_version = "desconocida"
+    try:
+        vec_version = session.execute(text("SELECT vec_version()")).scalar()
+    except Exception:
+        session.rollback()
+        vec_version = "no disponible"
+    devices = [(mask_token(token), role) for token, role in load_devices(settings.devices_path).items()]
+    versions = {"Core": core_version, "Esquema Alembic": schema,
+                "Planificador": FSRSScheduler.version, "Python": sys.version.split()[0],
+                "SQLite": sqlite3.sqlite_version, "sqlite-vec": vec_version}
+    return page(request, "settings.html", groups=groups, devices=devices, versions=versions,
+                backups=backup_status(session, settings))
+
+
+@router.post("/settings/backup")
+def settings_backup(request: Request, form=Depends(csrf)):
+    from ..services.backup import backup_db, dump_questions
+    db_copy = backup_db(request.app.state.settings)
+    questions_copy = dump_questions(request.app.state.settings, force=True)
+    if not db_copy or not questions_copy:
+        return error(request, OSError("No se pudo completar la copia. Revisa el registro del Core."), 503)
+    return redirect("/ui/settings")

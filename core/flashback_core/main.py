@@ -1,6 +1,8 @@
 ## @file main.py
 # @brief Factoría FastAPI que conecta autenticación, rutas, errores y recursos del Core.
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
@@ -26,7 +28,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     engine = make_engine(settings)
 
-    app = FastAPI(title="Flashback Core")
+    from .services.backup import check_db_backup, flush_questions
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        check_db_backup(settings)
+        try:
+            yield
+        finally:
+            flush_questions(settings)
+
+    app = FastAPI(title="Flashback Core", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def check_backup_on_request(request, call_next):
+        check_db_backup(settings)
+        return await call_next(request)
     ## @brief Traduce el rechazo de una ruta de almacenamiento a validación HTTP.
     # @details Incluye el motivo de UnsafePathError en detail para corregir la ruta o el slug.
     # @param _request Petición que originó el error; el handler no utiliza su contenido.

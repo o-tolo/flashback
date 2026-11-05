@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     # @details ./data es relativo al directorio de ejecución; data_path resuelve y comprueba las
     # rutas derivadas.
     data_dir: Path = Path("./data")
+    backup_db_interval_h: int = Field(default=72, ge=1)
+    backup_db_keep: int = Field(default=5, ge=1)
+    backup_questions_keep: int = Field(default=30, ge=1)
+    backup_stale_warn_h: int = Field(default=96, ge=1)
+    backup_questions_min_interval_s: int = Field(default=60, ge=0)
 
     ## @brief Fija el mínimo orientativo para fusionar secciones compatibles.
     # @details Usa tokens estimados a razón de unos cuatro caracteres por token; no impone un mínimo
@@ -105,6 +110,8 @@ class Settings(BaseSettings):
     # @note Pydantic incorpora estos fallos a ValidationError al construir Settings.
     @model_validator(mode="after")
     def validate_distractor_limits(self):
+        if self.backup_stale_warn_h <= self.backup_db_interval_h:
+            raise ValueError("BACKUP_STALE_WARN_H debe ser mayor que BACKUP_DB_INTERVAL_H")
         if self.source_unit_min_tokens >= self.source_unit_max_tokens:
             raise ValueError("se requiere SOURCE_UNIT_MIN_TOKENS < SOURCE_UNIT_MAX_TOKENS")
         if self.distractors_stored < self.distractors_shown:

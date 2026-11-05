@@ -1,0 +1,13 @@
+[Unit]
+Description=Flashback Core
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=@CONFIG_DIR@/core.env
+ExecStart="@PREFIX@/bin/uvicorn" flashback_core.main:app --host ${FLASHBACK_HOST} --port ${FLASHBACK_PORT}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
