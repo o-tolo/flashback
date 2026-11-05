@@ -28,6 +28,13 @@ def validate_output(job, output, settings):
     if not errors and job.type == "fix_question" and output["result"] == "fixed" and output["question"] is not None:
         _, errors = validate_questions({"questions": [output["question"]], "skipped_reason": None,
                                         "journal_entry": output["journal_entry"]}, 1, settings)
+    if not errors and job.type == "verify_flagged":
+        expected = [q["id"] for q in job.payload["questions"]]
+        actual = [item["id"] for item in output["items"]]
+        if len(actual) != len(expected) or len(set(actual)) != len(actual) or set(actual) != set(expected):
+            errors.append("items debe contener todos los ids exactamente una vez")
+        if any(item["user_right"] != (item["c"] is not None) for item in output["items"]):
+            errors.append("user_right requiere categoría si y solo si es verdadero")
     if not errors and job.type in ("build_inventory", "build_outline", "build_refs", "build_section", "build_integrate", "verify_notes"):
         errors.extend(_build_identity_errors(job, output))
     return errors
@@ -134,6 +141,9 @@ def process_result(session, job, output, settings, embedder, run):
     if job.type == "verify_questions":
         from .verification import process_verification
         return process_verification(session, job, output, settings, embedder, run)
+    if job.type == "verify_flagged":
+        from .flag_review import process_flag_review
+        return process_flag_review(session, job, output, settings, embedder, run)
     if job.type == "fix_question":
         from .verification import process_fix
         return process_fix(session, job, output, settings, embedder, run)

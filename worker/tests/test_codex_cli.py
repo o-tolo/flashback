@@ -1,0 +1,118 @@
+import json
+import os
+import threading
+import time
+
+import pytest
+
+from flashback_worker.backends.base import Cancelled
+from flashback_worker.backends.codex_cli import CodexCLIBackend
+from flashback_worker.config import Settings, load_profiles
+from flashback_worker.profiles import build_backends
+from test_worker import FakeCore, make_worker
+from test_verify_flagged import GOOD, job
+
+
+@pytest.fixture
+def fake_codex(tmp_path, monkeypatch):
+    path = tmp_path / "codex"
+    log = tmp_path / "call.json"
+    path.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, sys, time
+args = sys.argv[1:]
+if args == ["--version"] or args == ["login", "status"]:
+    sys.exit(1 if os.environ.get("FAKE_HEALTH_FAIL") == " ".join(args) else 0)
+prompt = sys.stdin.read()
+pathlib.Path(os.environ["FAKE_LOG"]).write_text(json.dumps({"args": args, "cwd": os.getcwd(), "prompt": prompt, "pid": os.getpid(), "schema": json.loads(pathlib.Path(args[args.index("--output-schema") + 1]).read_text())}))
+if os.environ.get("FAKE_SLOW"):
+    time.sleep(30)
+pathlib.Path(args[args.index("--output-last-message") + 1]).write_text(os.environ["FAKE_OUTPUT"])
+print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 21, "output_tokens": 7}}))
+''')
+    path.chmod(0o755)
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    monkeypatch.setenv("FAKE_OUTPUT", json.dumps(GOOD))
+    return path, log
+
+
+def test_invocation_and_valid_worker_result(fake_codex):
+    executable, log = fake_codex
+    backend = CodexCLIBackend("economic-model", executable=str(executable))
+    core = FakeCore(job())
+    make_worker(core, backend, "verify").run_once()
+    assert core.results[0][1] == GOOD and not core.failures
+    assert (core.results[0][2]["tokens_in"], core.results[0][2]["tokens_out"]) == (21, 7)
+    call = json.loads(log.read_text())
+    args = call["args"]
+    assert args[:3] == ["-a", "never", "exec"]
+    for option in ("--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--json"):
+        assert option in args
+    assert args[args.index("--sandbox") + 1] == "read-only"
+    assert args[args.index("--model") + 1] == "economic-model"
+    assert args[-1] == "-" and "Pregunta" in call["prompt"]
+    assert call["schema"] == job()["output_schema"]
+    assert "flashback-codex-" in call["cwd"] and not os.path.exists(call["cwd"])
+
+
+@pytest.mark.parametrize("response", ["no es JSON", '{}'])
+def test_invalid_output_is_retryable(fake_codex, monkeypatch, response):
+    monkeypatch.setenv("FAKE_OUTPUT", response)
+    core = FakeCore(job())
+    make_worker(core, CodexCLIBackend("model", executable=str(fake_codex[0])), "verify").run_once()
+    assert not core.results and core.failures[0][1] == "backend_error" and core.failures[0][3] is True
+
+
+def test_timeout_is_retryable(fake_codex, monkeypatch):
+    monkeypatch.setenv("FAKE_SLOW", "1")
+    core = FakeCore(job())
+    make_worker(core, CodexCLIBackend("model", timeout_s=0.15, executable=str(fake_codex[0])), "verify").run_once()
+    assert not core.results and core.failures[0][3] is True
+    pid = json.loads(fake_codex[1].read_text())["pid"]
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_cancel_kills_process(fake_codex, monkeypatch):
+    monkeypatch.setenv("FAKE_SLOW", "1")
+    backend = CodexCLIBackend("model", executable=str(fake_codex[0]))
+    cancelled = threading.Event()
+    def cancel_after_start():
+        deadline = time.monotonic() + 3
+        while not fake_codex[1].exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        cancelled.set()
+    thread = threading.Thread(target=cancel_after_start)
+    thread.start()
+    with pytest.raises(Cancelled):
+        backend.chat([], {"type": "object"}, {}, False, lambda *_: None, cancelled.is_set)
+    thread.join()
+    pid = json.loads(fake_codex[1].read_text())["pid"]
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_health(fake_codex, monkeypatch):
+    backend = CodexCLIBackend("model", executable=str(fake_codex[0]))
+    assert backend.health()
+    for command in ("--version", "login status"):
+        monkeypatch.setenv("FAKE_HEALTH_FAIL", command)
+        assert not backend.health()
+    assert not CodexCLIBackend("model", executable="/no/existe/codex").health()
+
+
+@pytest.mark.parametrize("profile", ["generate", "build"])
+def test_codex_forbidden_for_other_profiles(tmp_path, profile):
+    config = tmp_path / "profiles.yaml"
+    config.write_text(f"backends:\n  remote:\n    type: codex_cli\nprofiles:\n  {profile}:\n    backend: remote\n    model: modelo\n")
+    with pytest.raises(ValueError, match="no admite codex_cli"):
+        load_profiles(Settings(profiles_file=str(config)))
+    with pytest.raises(ValueError, match="no admite codex_cli"):
+        build_backends({profile: {"backend_config": {"type": "codex_cli"}}})
+
+
+def test_verify_configuration_and_warning(tmp_path, caplog):
+    config = tmp_path / "profiles.yaml"
+    config.write_text("backends:\n  remote:\n    type: codex_cli\nprofiles:\n  verify:\n    backend: remote\n    model: modelo\n    timeout_s: 12\n")
+    backend = build_backends(load_profiles(Settings(profiles_file=str(config))))["verify"]
+    assert backend.model == "modelo" and backend.timeout_s == 12
+    assert "servicio externo" in caplog.text

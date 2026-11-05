@@ -14,7 +14,7 @@ def fragment(chunk):
 
 
 def question_input(question):
-    return {"id": question.id, **{key: question.payload[key] for key in
+    return {"id": question.id, **{key: question.payload.get(key, "" if key != "distractors" else []) for key in
             ("statement", "answer", "distractors", "explanation")},
             "length_bias": bool(question.payload.get("length_bias", False))}
 
@@ -60,6 +60,8 @@ def process_verification(session: Session, job, output, settings, embedder, run)
                 errors.append("dup_of debe identificar un candidato de duplicado")
     if errors:
         raise ResultValidationError("verificación inválida", errors)
+    if job.payload.get("flag_fix"):
+        return process_flag_fix_verification(session, job, output, settings, embedder, run, chunk)
     questions = {qid: session.get(Question, qid) for qid in ids}
     reverify = bool(job.payload.get("reverify"))
     if reverify:
@@ -105,6 +107,8 @@ def process_fix(session, job, output, settings, embedder, run):
     from .results import ResultConflictError, ResultValidationError
     chunk = ensure_current(session, job)
     question = session.get(Question, job.payload["question"]["id"])
+    if job.payload.get("origin") == "flag":
+        return process_flag_fix(session, job, output, settings, embedder, run, chunk, question)
     if question is None or question.status != "pending_verification" or question.chunk_id != chunk.id:
         raise ResultConflictError("la pregunta ya no espera esta corrección")
     if output["result"] == "unfixable":
@@ -129,3 +133,61 @@ def process_fix(session, job, output, settings, embedder, run):
     candidates = [{"question_id": question.id, **candidate} for candidate in verdict.candidates or []]
     verify = enqueue_verification(session, job, chunk, [question], candidates, job.payload["round"] + 1, settings)
     return {"verify_job_id": verify.id}
+
+
+def process_flag_fix(session, job, output, settings, embedder, run, chunk, question):
+    from types import SimpleNamespace
+    from .results import ResultValidationError
+    if question is None or question.status != "flagged" or question.chunk_id != chunk.id:
+        return {"ignored": job.payload["question"]["id"]}
+    if output["result"] == "unfixable":
+        if output["question"] is not None:
+            raise ResultValidationError("unfixable requiere question nula")
+        question.status = "retired"
+        return {"retired": question.id}
+    if output["question"] is None:
+        raise ResultValidationError("fixed requiere question")
+    payloads, errors = validate_questions({"questions": [output["question"]], "skipped_reason": None,
+                                           "journal_entry": output["journal_entry"]}, 1, settings)
+    if errors:
+        raise ResultValidationError("pregunta corregida inválida", errors)
+    payload = payloads[0]
+    verdict = check_duplicate(session, payload["statement"], question.course_id, settings, embedder, question.id)
+    if verdict.action == "drop":
+        question.status = "retired"
+        session.add(Verification(target_kind="question", target_id=question.id, verdict="bad", category="duplicate",
+                                 dup_of=verdict.related_question_id, reviewer="core:exact", run_id=run.id, job_id=job.id))
+        return {"retired": question.id}
+    candidates = [{"question_id": question.id, **c} for c in verdict.candidates or []]
+    candidate = SimpleNamespace(id=question.id, payload=payload)
+    verify = enqueue_verification(session, job, chunk, [candidate], candidates, job.payload["round"] + 1, settings)
+    verify.payload = {**verify.payload, "flag_fix": True, "flag_fixed_payload": payload, "fix_run_id": run.id}
+    return {"verify_job_id": verify.id}
+
+
+def process_flag_fix_verification(session, job, output, settings, embedder, run, chunk):
+    from .flag_review import activate
+    from .questions import create_reviewable_question
+    question = session.get(Question, job.payload["questions"][0]["id"])
+    if question is None or question.status != "flagged" or question.chunk_id != chunk.id:
+        return {"ignored": job.payload["questions"][0]["id"]}
+    item = output["items"][0]
+    session.add(Verification(target_kind="question", target_id=question.id, verdict=item["v"],
+                             category=item["c"], dup_of=item["dup_of"], reviewer=f"{run.backend}:{run.model}",
+                             run_id=run.id, job_id=job.id))
+    if item["v"] != "ok":
+        question.status = "retired"
+        return {"retired": [question.id]}
+    payload = job.payload["flag_fixed_payload"]
+    if payload["answer"] != question.payload["answer"]:
+        question.status = "retired"
+        replacement = create_reviewable_question(session, course_id=question.course_id, chunk_id=question.chunk_id,
+                    source_document_id=question.source_document_id, type=question.type, origin=question.origin,
+                    run_id=job.payload["fix_run_id"], replaces_id=question.id, payload=payload, status="pending_verification")
+        activate(session, replacement, chunk, settings, embedder)
+        return {"activated": [replacement.id], "retired": [question.id]}
+    changed_statement = payload["statement"] != question.payload["statement"]
+    question.payload = payload
+    question.payload_version += 1
+    activate(session, question, chunk, settings, embedder, refresh=changed_statement)
+    return {"activated": [question.id], "retired": []}

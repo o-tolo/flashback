@@ -20,13 +20,15 @@ from sqlalchemy.orm import Session
 from ..db import begin_write
 from ..deps import get_session
 from ..errors import ApiError
-from ..models import Course, Document, DocumentChunk, GenerationRun, Job, Question, Tag, Verification
+from ..models import Course, Document, DocumentChunk, GenerationRun, Job, Question, QuestionFlag, Tag, Verification
 from ..routers import courses, operations, queue
 from ..security import load_devices
 from ..services.generation import generate_more, generation_payload
+from ..services.flag_review import force_flag_batch
 from ..services.ingest import enqueue_generation, ingest_document
 from ..services.journal import estimate_tokens, journal_text
 from ..services.paths import course_path
+from ..services.quality import coverage_overview, flag_overview, quality_metrics, review_stats, reviewer_backend
 from ..services.stats import overview
 
 class UIRoute(APIRoute):
@@ -141,6 +143,51 @@ def logout(form=Depends(csrf)):
 @router.get("/")
 def home():
     return redirect("/ui/courses")
+
+
+def percentage(value):
+    return f"{value * 100:.1f} %" if value is not None else "Sin datos"
+
+
+@router.get("/verification")
+def verification(request: Request, session: Session = Depends(get_session)):
+    settings = request.app.state.settings
+    resolved_at = (select(Verification.target_id, func.max(Verification.created_at).label("resolved_at"))
+                   .where(Verification.target_kind == "flag").group_by(Verification.target_id).subquery())
+    recent = {}
+    for status in ("accepted", "rejected"):
+        recent[status] = session.execute(
+            select(QuestionFlag, Question, resolved_at.c.resolved_at)
+            .join(Question, Question.id == QuestionFlag.question_id)
+            .outerjoin(resolved_at, resolved_at.c.target_id == QuestionFlag.id)
+            .where(QuestionFlag.status == status)
+            .order_by(func.coalesce(resolved_at.c.resolved_at, QuestionFlag.flagged_at).desc(), QuestionFlag.id.desc())
+            .limit(20)
+        ).all()
+    messages = {"created": "Se ha creado un lote de revisión. Puedes seguirlo en la cola.",
+                "empty": "No hay marcas pendientes elegibles para crear un lote."}
+    return page(request, "verification.html", flags=flag_overview(session, settings),
+                recent=recent, metrics=quality_metrics(session), reviewer=reviewer_backend(session),
+                percentage=percentage, message=messages.get(request.query_params.get("result")))
+
+
+@router.post("/verification/review-now")
+def review_flags_now(request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    try:
+        begin_write(session)
+        job = force_flag_batch(session, request.app.state.settings)
+        session.commit()
+        return redirect("/ui/verification?result=" + ("created" if job else "empty"))
+    except (HTTPException, ValueError) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+@router.get("/stats")
+def stats(request: Request, session: Session = Depends(get_session)):
+    settings = request.app.state.settings
+    return page(request, "stats.html", coverage=coverage_overview(session, settings),
+                stats=review_stats(session, settings), percentage=percentage)
 
 
 @router.get("/courses")

@@ -39,6 +39,14 @@ def verify_questions_schema(payload, settings):
             "properties": {"items": {"type": "array", "items": item}, "journal_entry": _journal_entry()}}
 
 
+def verify_flagged_schema(payload, settings):
+    item = {"type": "object", "additionalProperties": False, "required": ["id", "user_right", "c"],
+            "properties": {"id": {"type": "string", "minLength": 1}, "user_right": {"type": "boolean"},
+                           "c": {"enum": [*VERIFY_CATEGORIES[:-1], None]}}}
+    return {"type": "object", "additionalProperties": False, "required": ["items", "journal_entry"],
+            "properties": {"items": {"type": "array", "items": item}, "journal_entry": _journal_entry()}}
+
+
 def fix_question_schema(payload, settings):
     return {"type": "object", "additionalProperties": False, "required": ["result", "question", "journal_entry"],
             "properties": {"result": {"enum": ["fixed", "unfixable"]},
@@ -90,6 +98,7 @@ def build_schema(job_type):
 
 
 SCHEMAS = {"generate_questions": generate_questions_schema, "verify_questions": verify_questions_schema,
+           "verify_flagged": verify_flagged_schema,
            "fix_question": fix_question_schema, "journal_compact": journal_compact_schema}
 for _kind in ("build_inventory", "build_outline", "build_refs", "build_section", "build_integrate", "build_fix", "verify_notes"):
     SCHEMAS[_kind] = lambda payload, settings, kind=_kind: build_schema(kind)

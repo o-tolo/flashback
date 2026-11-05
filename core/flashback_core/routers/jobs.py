@@ -15,7 +15,7 @@ from ..config import Settings
 from ..db import begin_write
 from ..deps import get_embedder, get_session, get_settings
 from ..errors import ApiError
-from ..models import Course, Job, utcnow
+from ..models import Course, Job, Question, utcnow
 from ..security import require_role
 from ..services import jobs as job_service
 from ..services.embeddings import EmbeddingClient
@@ -71,7 +71,7 @@ def _iso(value) -> str | None:
 
 def serialize_job(session: Session, job: Job, settings: Settings) -> dict:
     data = dict(job.payload)
-    if job.type != "journal_compact":
+    if job.type not in ("journal_compact", "verify_flagged"):
         data["journal"] = journal_text(session, job.course_id)
     return {
         "job_id": job.id, "type": job.type, "profile": job.profile, "attempt": job.attempts,
@@ -168,12 +168,20 @@ def result(job_id: int, body: ResultRequest, request: Request, session: Session 
     except ResultValidationError as exc:
         session.rollback()
         return _reject(session, session.get(Job, job_id), body, settings, exc.errors)
-    add_entry(session, job.course_id, job.id, body.output["journal_entry"], settings)
+    course_ids = {job.course_id} if job.course_id is not None else set()
+    if job.type == "verify_flagged":
+        for item in job.payload["questions"]:
+            question = session.get(Question, item["id"])
+            if question is not None:
+                course_ids.add(question.course_id)
+    for course_id in course_ids:
+        add_entry(session, course_id, job.id, body.output["journal_entry"], settings)
     job_service.accept_result(session, job_id, body.worker_id)
     session.commit()
-    course = session.get(Course, job.course_id) if job.course_id else None
-    if course is not None:
-        project_journal(session, course, settings)
+    for course_id in course_ids:
+        course = session.get(Course, course_id)
+        if course is not None:
+            project_journal(session, course, settings)
     return {"status": "accepted", "outcome": outcome, "run_id": run.id}
 
 

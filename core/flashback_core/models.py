@@ -598,6 +598,7 @@ class SyncChange(Base):
 JOB_TYPES = (
     "generate_questions",
     "verify_questions",
+    "verify_flagged",
     "fix_question",
     "journal_compact",
     "build_inventory", "build_outline", "build_refs", "build_section", "build_integrate", "build_fix",
@@ -609,6 +610,7 @@ JOB_PROFILES = ("generate", "build", "verify")
 JOB_TYPE_PROFILE = {
     "generate_questions": "generate",
     "verify_questions": "verify",
+    "verify_flagged": "verify",
     "fix_question": "generate",
     "journal_compact": "build",
     "build_inventory": "build", "build_outline": "build", "build_refs": "build",

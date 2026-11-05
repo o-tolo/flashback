@@ -11,6 +11,10 @@ El acceso en `/ui/login` requiere un token con rol `admin` de `devices.conf`. Se
 - `/ui/generation`: generación por documento, sección o fragmento.
 - `/ui/queue`: compuerta, actividad, historial y reintentos; `/ui/queue/partial` actualiza la actividad.
 - `/ui/questions` y `/ui/questions/{id}`: consulta y filtros de preguntas.
+- `/ui/verification`: marcas pendientes y resultados recientes, preguntas retiradas y calidad por modelo y plantilla. «Revisar marcadas ahora» crea un lote con las marcas elegibles, incluso por debajo de `FLAG_BATCH_SIZE`. El backend mostrado corresponde a la última ejecución del revisor; la configuración actual vive en el Worker. Codex envía el contenido de los fragmentos a un servicio externo.
+- `/ui/stats`: cobertura de fragmentos vigentes por asignatura, repasos diarios de los últimos 30 días en la zona horaria configurada, recuperabilidad media FSRS actual, tasa de aciertos y preguntas difíciles con al menos tres repasos en ese periodo.
+
+En el panel de calidad, las tasas sin datos suficientes aparecen como «Sin datos». El porcentaje de marcas con razón se calcula sobre las marcas revisadas y es la señal de calidad más fiable; las preguntas importadas sin ejecución de generación no aparecen en el desglose por modelo y plantilla.
 
 La ETA usa la mediana de duraciones históricas por tipo. Para el trabajo en curso, el tiempo transcurrido se mide desde que la pantalla observa por primera vez la reserva, porque el Core no guarda su hora de inicio; por ello es una estimación aproximada.
 

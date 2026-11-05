@@ -7,12 +7,12 @@ def csrf(response):
 
 
 def test_ui_smoke(client):
-    paths = ["/ui/", "/ui/builds", "/ui/builds/1", "/ui/builds/1/partial", "/ui/courses/demo/builds/new", "/ui/courses/demo/builds/proposal", "/ui/courses", "/ui/courses/demo", "/ui/documents/1", "/ui/generation", "/ui/queue", "/ui/queue/partial", "/ui/questions", "/ui/questions/1", "/ui/logout", "/ui/courses/demo/upload", "/ui/documents/1/generate", "/ui/documents/1/reingest", "/ui/queue/gate", "/ui/queue/stop", "/ui/jobs/1/retry"]
+    paths = ["/ui/verification", "/ui/stats", "/ui/", "/ui/builds", "/ui/builds/1", "/ui/builds/1/partial", "/ui/courses/demo/builds/new", "/ui/courses/demo/builds/proposal", "/ui/courses", "/ui/courses/demo", "/ui/documents/1", "/ui/generation", "/ui/queue", "/ui/queue/partial", "/ui/questions", "/ui/questions/1", "/ui/logout", "/ui/courses/demo/upload", "/ui/documents/1/generate", "/ui/documents/1/reingest", "/ui/queue/gate", "/ui/queue/stop", "/ui/jobs/1/retry"]
     for path in paths:
         response = client.get(path, follow_redirects=False)
         assert response.status_code == 303, path
         assert response.headers["location"] == "/ui/login"
-    for path in ("/ui/builds/1/cancel", "/ui/builds/1/retry-step", "/ui/builds/1/outline", "/ui/courses/demo/builds", "/ui/documents/1/improve", "/ui/logout", "/ui/courses", "/ui/courses/demo/update", "/ui/courses/demo/delete", "/ui/courses/demo/upload", "/ui/documents/1/reingest", "/ui/documents/1/generate", "/ui/queue/gate", "/ui/queue/stop", "/ui/jobs/1/retry"):
+    for path in ("/ui/verification/review-now", "/ui/builds/1/cancel", "/ui/builds/1/retry-step", "/ui/builds/1/outline", "/ui/courses/demo/builds", "/ui/documents/1/improve", "/ui/logout", "/ui/courses", "/ui/courses/demo/update", "/ui/courses/demo/delete", "/ui/courses/demo/upload", "/ui/documents/1/reingest", "/ui/documents/1/generate", "/ui/queue/gate", "/ui/queue/stop", "/ui/jobs/1/retry"):
         assert client.post(path, follow_redirects=False).status_code == 303
     assert client.get("/", follow_redirects=False).headers["location"] == "/ui/"
     login = client.get('/ui/login')
@@ -51,3 +51,68 @@ def test_ui_smoke(client):
     assert response.status_code == 303, response.text
     detail = client.get(response.headers['location'])
     assert detail.status_code == 200 and 'data-status="ready"' in detail.text and 'Informe de construcci' in detail.text
+
+
+def test_quality_screens_and_forced_batch(client, session, settings):
+    from uuid import uuid4
+    from sqlalchemy import select
+    from flashback_core.models import GenerationRun, Job, QuestionFlag, ReviewLog, Verification, utcnow
+    from tests.helpers import question_for, setup_document
+
+    login = client.get('/ui/login')
+    client.post('/ui/login', data={'csrf': csrf(login), 'token': 'tok-admin'})
+    empty_verification = client.get('/ui/verification')
+    empty_stats = client.get('/ui/stats')
+    assert empty_verification.status_code == empty_stats.status_code == 200
+    assert 'Aún no hay datos de calidad' in empty_verification.text
+    assert 'Aún no hay asignaturas' in empty_stats.text
+    token = csrf(empty_verification)
+    assert client.post('/ui/verification/review-now', data={'csrf': 'incorrecto'}).status_code == 403
+    empty = client.post('/ui/verification/review-now', data={'csrf': token})
+    assert 'No hay marcas pendientes elegibles' in empty.text
+
+    doc = setup_document(client, session, settings)
+    active = question_for(session, doc)
+    flagged = question_for(session, doc)
+    retired = question_for(session, doc)
+    run = GenerationRun(kind='generate_questions', profile='generate', model='modelo-prueba', prompt_id='plantilla-prueba', prompt_version=2, outcome='ok')
+    reviewer = GenerationRun(kind='verify_flagged', profile='verify', backend='codex_cli', model='revisor', outcome='ok')
+    session.add_all([run, reviewer])
+    session.flush()
+    active.run_id = run.id
+    flagged.run_id = run.id
+    flagged.status = 'flagged'
+    retired.status = 'retired'
+    retired.payload = {**retired.payload, 'statement': 'Pregunta retirada de prueba'}
+    pending_id, accepted_id, rejected_id = (str(uuid4()) for _ in range(3))
+    session.add_all([
+        QuestionFlag(id=pending_id, question_id=flagged.id, flagged_at=utcnow(), status='pending'),
+        QuestionFlag(id=accepted_id, question_id=active.id, flagged_at=utcnow(), status='accepted'),
+        QuestionFlag(id=rejected_id, question_id=active.id, flagged_at=utcnow(), status='rejected'),
+        Verification(target_kind='flag', target_id=accepted_id, verdict='bad', category='wrong_answer', user_right=True, reviewer='r'),
+        Verification(target_kind='flag', target_id=rejected_id, verdict='ok', user_right=False, reviewer='r'),
+        Verification(target_kind='question', target_id=active.id, verdict='bad', category='ambiguous', reviewer='r'),
+        Verification(target_kind='question', target_id=retired.id, verdict='bad', category='ungrounded', reviewer='r'),
+    ])
+    for correct in (True, False, False):
+        session.add(ReviewLog(id=str(uuid4()), question_id=active.id, rating='good' if correct else 'again',
+                              correct=correct, elapsed_ms=1000, reviewed_at=utcnow()))
+    active.state.stability = 5
+    active.state.last_review = utcnow()
+    session.commit()
+
+    verification = client.get('/ui/verification')
+    assert verification.status_code == 200
+    for expected in ('1 / 5', 'modelo-prueba', 'plantilla-prueba', 'ambiguous', '50.0 %',
+                     'Pregunta retirada de prueba', 'ungrounded', 'servicio externo', active.id, retired.id):
+        assert expected in verification.text
+    stats = client.get('/ui/stats')
+    assert stats.status_code == 200
+    for expected in ('Grafos', 'con pregunta activa', '3 repasos', '33.3 %', active.id, '¿Qué estructura usa BFS?'):
+        assert expected in stats.text
+    response = client.post('/ui/verification/review-now', data={'csrf': token})
+    assert 'Se ha creado un lote' in response.text
+    session.expire_all()
+    job = session.scalar(select(Job).where(Job.type == 'verify_flagged'))
+    assert job is not None and job.payload['flag_ids'] == [pending_id]
+    assert session.get(QuestionFlag, pending_id).batch_job_id == job.id

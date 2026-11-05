@@ -13,7 +13,7 @@ from .config import Settings, load_profiles
 from .core_client import CoreClient, CoreError, CoreStopped
 from .handlers import (generate_questions, journal_compact, verify_questions, fix_question,
                        build_inventory, build_outline, build_refs, build_section,
-                       build_integrate, build_fix, verify_notes)
+                       build_integrate, build_fix, verify_notes, verify_flagged)
 from .profiles import JOB_PROFILES, build_backends
 from .validate import validate
 
@@ -21,7 +21,7 @@ HANDLERS = {"generate_questions": generate_questions, "journal_compact": journal
             "verify_questions": verify_questions, "fix_question": fix_question,
             "build_inventory": build_inventory, "build_outline": build_outline, "build_refs": build_refs,
             "build_section": build_section, "build_integrate": build_integrate,
-            "build_fix": build_fix, "verify_notes": verify_notes}
+            "build_fix": build_fix, "verify_notes": verify_notes, "verify_flagged": verify_flagged}
 
 
 class Worker:
@@ -105,6 +105,8 @@ class Worker:
                     self._fail(job_id, "length", "El modelo agotó el contexto", True, run, start)
                     return
                 output, errors = validate(result.text, job["output_schema"])
+                if not errors and kind == "verify_flagged":
+                    errors = verify_flagged.validate_output(job["input"], output)
                 if not errors:
                     with lock:
                         progress["phase"] = "delivering"

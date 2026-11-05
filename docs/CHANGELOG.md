@@ -4,6 +4,32 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## H7 — Marcas, Codex y estadísticas (2026-11-06)
+
+**Hecho**
+- Core: `verify_flagged` (perfil verify). Cinco marcas pendientes (`FLAG_BATCH_SIZE`) crean un lote; `force_flag_batch` y `POST /admin/flags/review-now` lo fuerzan con menos. Una marca injustificada devuelve la pregunta a `active` sin cambios y con su estado FSRS intacto (`flag_rejections` +1); una segunda marca tras un rechazo la retira. Una justificada pasa por `fix_question` y nueva verificación: si la respuesta correcta no cambia, vuelve `active` con `payload_version` +1 y conserva FSRS; si cambia, nace una pregunta nueva (`replaces_id`, FSRS desde cero) y la antigua queda `retired`; sin arreglo, `retired`. Resultados duplicados o tardíos son idempotentes; todo queda en `verifications`.
+- Métricas (`services/quality.py`, endpoints `/admin/quality`, `/admin/flags`, `/admin/stats/*`) y contrato en `docs/VERIFY.md`.
+- Worker: manejador `verify_flagged` (`qv.flagged@1`, contexto limpio) y backend **`codex_cli` real** (`codex exec`, sandbox de solo lectura, esquema de salida, timeout, cancelación, aviso de que los fragmentos viajan a un servicio externo; solo para el perfil `verify`).
+- UI: pantallas 8 (Verificación: marcas, retiradas, calidad por modelo/plantilla/versión, backend del revisor) y 10 (cobertura y estadísticas).
+- Spike S4 (`docs/SPIKE-S4.md`): invocación comprobada contra `codex-cli 0.166.0`.
+- Pruebas: Core 373, Worker 33.
+
+**Aceptación real (2026-11-06)**: Core + Worker con `verify` = Codex (`gpt-6.1-terra`) y `generate` = modelo local. Cinco preguntas sobre un fragmento de grafos (cuatro correctas, una deliberadamente falsa «BFS usa una pila»), las cinco marcadas ⇒ **un único lote**; Codex lo resolvió en **17 s** y rechazó correctamente las 4 marcas injustificadas (vuelven `active` sin cambios, `flag_rejections=1`) y aceptó la justificada (`wrong_answer`). El corrector local la declaró no arreglable (el fragmento no da para cinco distractores plausibles) ⇒ `retired`, que es el desenlace previsto por el plan. El camino «corregida y re-verificada ⇒ active con `payload_version` 2» está cubierto por pruebas con salidas simuladas, **no** se observó con el modelo real.
+- Una ejecución real (lote sintético de 2 preguntas) midió 14 889 tokens de entrada y 68 de salida: casi todo es contexto fijo del propio CLI.
+
+**Defecto encontrado en la aceptación y corregido:** el Core no envía `journal` en `verify_flagged` (el lote mezcla asignaturas) y el manejador del Worker lo exigía ⇒ el trabajo fallaba 3 veces con `'journal'`. Las dos piezas se escribieron en paralelo con supuestos distintos y las pruebas simuladas no lo vieron. El Worker ya tolera su ausencia (con prueba).
+
+**Pendiente / límites**
+- Solo 1 lote real de S4 con datos sintéticos (el plan pide 3, incluidas secciones de apuntes) y sin comparar con un modelo más económico; falta medir el coste real en la cuenta del usuario.
+- La pantalla de Verificación muestra el backend de la **última ejecución** del revisor; el Core no conoce la configuración actual del Worker.
+- Las marcas sobre preguntas sin fragmento vigente quedan pendientes (no pueden dar contexto al revisor).
+
+**Decisiones tomadas (Propuesto → a confirmar)**
+- La pregunta marcada permanece `flagged` (oculta) mientras el lote y la corrección están en curso.
+- El modo de compuerta «vaciar» pasa a `paused` cuando la cola queda vacía, también tras un fallo (hay que volver a abrirla para reintentar).
+
+**Dependencias nuevas:** ninguna (Codex es una herramienta externa, N29).
+
 ## H6 — Constructor de apuntes (2026-11-05)
 
 **Hecho**
