@@ -4,6 +4,25 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## H5 — Extractores, Fuentes y unidades (2026-11-05)
+
+**Hecho**
+- Tablas `sources` y `source_units` (migración `0005`), carpeta inmutable `courses/<slug>/sources/<id>/{original.<ext>,extracted.md}`, FTS5 (`fts_units`) y vectores (`vec_units`, diferibles) solo para Fuentes de referencia.
+- Interfaz `Extractor` (C5) con `markdown_text` (md/txt, UTF-8/BOM/latin-1 con aviso) y `pdf` (pdfplumber): quita cabeceras y pies repetidos, une palabras partidas y párrafos entre páginas, detecta encabezados y tablas y **rechaza** el PDF sin capa de texto (`no_text_layer`).
+- Unidades estructurales de 150–1 500 tokens sin partir `$$`, código ni tablas; la unión de las unidades recompone el texto (prueba de propiedad). Fuentes duplicadas por hash se detectan y se reutilizan.
+- API `/courses/{slug}/sources`, `/sources/{id}` (C6) y pantalla «Fuentes» en la UI (varios archivos, rol base/referencia, avisos, rechazo con motivo, unidades, borrado).
+- Spike S2 cerrado con PDF **sintéticos** (`docs/SPIKE-S2.md`): `pdfplumber` 6/6 con la limpieza frente a `pymupdf4llm` 2/6 (y licencia AGPL).
+- Pruebas: Core 333 (+9), Worker 8.
+
+**Pendiente de confirmar por el usuario**
+- El criterio de aceptación del plan pide ≥ 3 PDF reales suyos; no los tengo. La elección de biblioteca (S2) se hizo con PDF sintéticos y debe repetirse con PDF reales.
+
+**Decisiones tomadas (Propuesto → a confirmar)**
+- Un PDF rechazado se guarda como Fuente (`extract_status=rejected`, original conservado) sin unidades, para que el usuario vea el motivo.
+- El borrado de Fuentes tiene un gancho `source_in_use` (siempre falso hasta H6).
+
+**Dependencias nuevas:** `pdfplumber` (MIT; extracción de PDF con capa de texto) y `reportlab` solo de desarrollo (PDF sintéticos en las pruebas).
+
 ## H4 — App Android autónoma (2026-11-05)
 
 **Hecho**

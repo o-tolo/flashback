@@ -271,6 +271,51 @@ class DocumentChunk(TimestampMixin, Base):
     document: Mapped[Document] = relationship(back_populates="chunks")
 
 
+class Source(Base):
+    """Archivo original inmutable y resultado de su extracción."""
+    __tablename__ = "sources"
+    __table_args__ = (UniqueConstraint("course_id", "content_hash"),
+                      CheckConstraint("kind = 'upload'", name="source_kind"),
+                      CheckConstraint("role IN ('base', 'reference')", name="source_role"),
+                      CheckConstraint("extract_status IN ('ok', 'rejected')", name="source_extract_status"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String, default="upload", server_default="upload")
+    role: Mapped[str] = mapped_column(String)
+    original_name: Mapped[str] = mapped_column(String)
+    media_type: Mapped[str] = mapped_column(String)
+    relative_dir: Mapped[str] = mapped_column(String)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    extractor: Mapped[str] = mapped_column(String)
+    extract_status: Mapped[str] = mapped_column(String)
+    extract_warnings: Mapped[list] = mapped_column(JSON)
+    text_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    course: Mapped[Course] = relationship()
+    units: Mapped[list["SourceUnit"]] = relationship(back_populates="source", cascade="all, delete-orphan", order_by="SourceUnit.ordinal")
+
+
+class SourceUnit(Base):
+    """Unidad estructural de texto extraído, con procedencia de página opcional."""
+    __tablename__ = "source_units"
+    __table_args__ = (UniqueConstraint("source_id", "ordinal"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"), index=True)
+    ordinal: Mapped[int] = mapped_column(Integer)
+    heading_path: Mapped[str] = mapped_column(String, default="")
+    page_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    content: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    tokens: Mapped[int] = mapped_column(Integer)
+    inventory: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    integrated_build_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    embedded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    source: Mapped[Source] = relationship(back_populates="units")
+
+
 ## @brief Enumera los estados editoriales de una pregunta.
 # @details active permite el repaso; suspended y retired lo excluyen.
 # Question.status usa este vocabulario sin un Enum SQL; CARD_STATES describe el aprendizaje.

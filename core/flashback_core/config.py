@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     ## @brief Fija el mínimo orientativo para fusionar secciones compatibles.
     # @details Usa tokens estimados a razón de unos cuatro caracteres por token; no impone un mínimo
     # a cada fragmento.
+    source_max_bytes: int = Field(default=50_000_000, ge=1)
+    pdf_min_text_chars_per_page: int = Field(default=100, ge=1)
+    source_unit_max_tokens: int = Field(default=1500, ge=1)
+    source_unit_min_tokens: int = Field(default=150, ge=0)
+
     chunk_min_tokens: int = 150
     ## @brief Fija el objetivo máximo al dividir secciones Markdown.
     # @details Usa la misma estimación que chunk_min_tokens; un bloque indivisible puede superar el
@@ -90,6 +95,8 @@ class Settings(BaseSettings):
     # @note Pydantic incorpora estos fallos a ValidationError al construir Settings.
     @model_validator(mode="after")
     def validate_distractor_limits(self):
+        if self.source_unit_min_tokens >= self.source_unit_max_tokens:
+            raise ValueError("se requiere SOURCE_UNIT_MIN_TOKENS < SOURCE_UNIT_MAX_TOKENS")
         if self.distractors_stored < self.distractors_shown:
             raise ValueError("DISTRACTORS_STORED debe ser >= DISTRACTORS_SHOWN")
         from zoneinfo import ZoneInfo, ZoneInfoNotFoundError

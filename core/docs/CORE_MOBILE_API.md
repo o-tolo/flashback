@@ -366,3 +366,12 @@ por lotes al recibir generación válida y con POST /admin/embeddings/retry?limi
 (1–500, admin). Se aplican las mismas bandas de dedup y se conserva el historial
 de preguntas suspendidas. CHUNKS pendientes se reintentan en subida/rescan manual.
 Ningún escaneo, inferencia o generación se ejecuta por un watcher o al arrancar.
+
+### Fuentes (H5)
+
+- `POST /courses/{slug}/sources`: multipart con `file` y `role` (`base` o `reference`), rol `sync` o `admin`. Devuelve metadatos y `outcome` (`created` o `duplicate`). Una fuente sin capa de texto se conserva con `extract_status: rejected`, sin unidades, e incluye `error.code: no_text_layer` y avisos.
+- `GET /courses/{slug}/sources`: lista `sources` con metadatos, avisos y número de unidades; rol `review` o `admin`.
+- `GET /sources/{id}?offset=0&limit=50`: metadatos y unidades paginadas; rol `review` o `admin`.
+- `DELETE /sources/{id}`: archiva el original y elimina la fuente y sus unidades; rol `sync` o `admin`.
+
+Los errores de este contrato tienen formato `{"error":{"code":"...","message":"...","details":{}}}`. Se admiten `.md`, `.txt` y `.pdf`; `unsupported_media`, `invalid_role` y `source_too_large` son códigos estables, este último con HTTP 413. El alta no crea un apunte.

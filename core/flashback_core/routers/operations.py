@@ -304,6 +304,8 @@ def retry_embeddings(limit: int = Query(100, ge=1, le=500), session: Session = D
     from ..services.pending_embeddings import retry_questions
     session.execute(text("BEGIN IMMEDIATE"))
     outcome = retry_questions(session, settings, embedder, limit)
+    from ..services.sources import retry_source_embeddings
+    outcome["source_units_embedded"] = retry_source_embeddings(session, embedder, limit)
     session.commit()
     return outcome
 

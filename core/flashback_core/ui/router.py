@@ -391,3 +391,60 @@ def question_detail(question_id: str, request: Request, session: Session = Depen
     run = session.get(GenerationRun, question.run_id) if question.run_id else None
     checks = session.scalars(select(Verification).where(Verification.target_kind == "question", Verification.target_id == question.id).order_by(Verification.created_at.desc())).all()
     return page(request, "question.html", question=question, chunk=chunk, run=run, checks=checks)
+
+
+@router.get("/sources")
+def sources_page(request: Request, course: str = "", session: Session = Depends(get_session)):
+    from ..models import Source
+    from ..routers.sources import serialize_source
+    all_courses = session.scalars(select(Course).order_by(Course.name)).all()
+    query = select(Source).join(Course).order_by(Source.id.desc())
+    if course:
+        query = query.where(Course.slug == course)
+    sources = session.scalars(query).all()
+    items = [(source, serialize_source(source, request.app.state.settings)) for source in sources]
+    counts = []
+    for key, label in (("created", "nuevas"), ("duplicate", "duplicadas"), ("rejected", "rechazadas")):
+        value = request.query_params.get(key, "0")
+        if value.isdigit() and int(value):
+            counts.append(f"{int(value)} {label}")
+    message = "Subida terminada: " + ", ".join(counts) + "." if counts else None
+    return page(request, "sources.html", courses=all_courses, items=items, selected_course=course, message=message)
+
+
+@router.post("/sources/upload")
+def source_upload(request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    from ..routers.sources import find_course
+    from ..services.sources import add_source
+    slug = str(form.get("course", ""))
+    course = find_course(session, slug)
+    files = form.getlist("files")
+    if not files or not all(getattr(file, "filename", "") for file in files):
+        raise ApiError(422, "unsupported_media", "Selecciona al menos un archivo.")
+    counts = {"created": 0, "duplicate": 0, "rejected": 0}
+    for file in files:
+        source, outcome = add_source(session, course, file.filename, file.file, str(form.get("role", "")), request.app.state.settings, request.app.state.embedder)
+        if outcome == "duplicate":
+            counts["duplicate"] += 1
+        elif source.extract_status == "rejected":
+            counts["rejected"] += 1
+        else:
+            counts["created"] += 1
+    return redirect("/ui/sources?" + urlencode({"course": slug, **counts}))
+
+
+@router.get("/sources/{source_id}")
+def source_page(source_id: int, request: Request, session: Session = Depends(get_session)):
+    from ..routers.sources import find_source, serialize_source
+    source = find_source(session, source_id)
+    return page(request, "source.html", source=source, metadata=serialize_source(source, request.app.state.settings))
+
+
+@router.post("/sources/{source_id}/delete")
+def source_delete(source_id: int, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    from ..routers.sources import find_source
+    from ..services.sources import delete_source
+    source = find_source(session, source_id)
+    slug = source.course.slug
+    delete_source(session, source, request.app.state.settings)
+    return redirect(f"/ui/sources?course={slug}")

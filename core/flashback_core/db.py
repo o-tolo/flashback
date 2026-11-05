@@ -82,6 +82,7 @@ def _exec(conn, sql: str) -> None:
 # @note No sustituye migraciones ni cambia dimensiones de tablas existentes.
 def create_vec_tables(conn, dim: int) -> None:
     """Tablas virtuales vec0: SQL crudo, el autogenerate de Alembic no las detecta."""
+    _exec(conn, f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_units USING vec0(embedding float[{dim}] distance=cosine)")
     _exec(conn, f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(embedding float[{dim}])")
     _exec(conn, f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_questions USING vec0("
                 f"+question_id TEXT, embedding float[{dim}] distance=cosine)")
@@ -110,6 +111,8 @@ def init_db(engine: Engine, settings: Settings) -> None:
     with engine.begin() as conn:
         # Creamos los índices vectoriales y sembramos General y SyncMeta para las pruebas.
         create_vec_tables(conn, settings.embedding_dim)
+        from .source_schema_v1 import install_source_indexes
+        install_source_indexes(conn, settings.embedding_dim)
         from .sync_schema_v1 import install_triggers, seed_feed, seed_store
         seed_store(conn)
         if not conn.exec_driver_sql("SELECT COUNT(*) FROM sync_changes").scalar():
