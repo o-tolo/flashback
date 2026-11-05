@@ -32,6 +32,16 @@ class Settings(BaseSettings):
     source_unit_max_tokens: int = Field(default=1500, ge=1)
     source_unit_min_tokens: int = Field(default=150, ge=0)
 
+    build_window_tokens: int = Field(default=6000, ge=1)
+    build_outline_max_tokens: int = Field(default=60000, ge=1)
+    build_topic_max_input_tokens: int = Field(default=40000, ge=1)
+    build_ref_candidates: int = Field(default=15, ge=1)
+    build_ref_max_tokens: int = Field(default=15000, ge=1)
+    build_plan_rounds: int = Field(default=2, ge=0)
+    build_fix_rounds: int = Field(default=2, ge=0)
+    build_require_outline_approval: bool = False
+    generation_require_confirmation: bool = False
+
     chunk_min_tokens: int = 150
     ## @brief Fija el objetivo máximo al dividir secciones Markdown.
     # @details Usa la misma estimación que chunk_min_tokens; un bloque indivisible puede superar el

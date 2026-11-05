@@ -15,10 +15,12 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    Index,
     String,
     Text,
     UniqueConstraint,
     CheckConstraint,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -316,6 +318,53 @@ class SourceUnit(Base):
     source: Mapped[Source] = relationship(back_populates="units")
 
 
+BUILD_STATUSES = ("queued", "inventory", "planning", "outline_ready", "refs", "writing",
+                  "linting", "verifying", "fixing", "ready", "failed", "cancelled")
+BUILD_MODES = ("identity", "synthesis", "integrate")
+
+
+class NoteBuild(Base):
+    """Conserva el estado y los resultados de una construcción de apuntes."""
+    __tablename__ = "note_builds"
+    __table_args__ = (
+        CheckConstraint("mode IN ('identity', 'synthesis', 'integrate')", name="note_build_mode"),
+        CheckConstraint("status IN ('queued', 'inventory', 'planning', 'outline_ready', 'refs', 'writing', "
+                        "'linting', 'verifying', 'fixing', 'ready', 'failed', 'cancelled')", name="note_build_status"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), index=True)
+    mode: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String, default="queued")
+    options: Mapped[dict] = mapped_column(JSON, default=dict)
+    outline: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    provenance: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    document_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id", ondelete="SET NULL"), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class NoteBuildSource(Base):
+    """Relaciona las fuentes seleccionadas con su orden dentro del build."""
+    __tablename__ = "note_build_sources"
+    __table_args__ = (UniqueConstraint("build_id", "ordinal"),)
+    build_id: Mapped[int] = mapped_column(ForeignKey("note_builds.id", ondelete="CASCADE"), primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"), primary_key=True)
+    ordinal: Mapped[int] = mapped_column(Integer)
+
+
+class BuildSectionUnit(Base):
+    """Relaciona una sección del apunte con las unidades que la alimentaron."""
+    __tablename__ = "build_section_units"
+    __table_args__ = (CheckConstraint("kind IN ('base', 'reference')", name="build_section_unit_kind"),)
+    build_id: Mapped[int] = mapped_column(ForeignKey("note_builds.id", ondelete="CASCADE"), primary_key=True)
+    section_path: Mapped[str] = mapped_column(String, primary_key=True)
+    unit_id: Mapped[int] = mapped_column(ForeignKey("source_units.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String)
+
+
 ## @brief Enumera los estados editoriales de una pregunta.
 # @details active permite el repaso; suspended y retired lo excluyen.
 # Question.status usa este vocabulario sin un Enum SQL; CARD_STATES describe el aprendizaje.
@@ -551,6 +600,8 @@ JOB_TYPES = (
     "verify_questions",
     "fix_question",
     "journal_compact",
+    "build_inventory", "build_outline", "build_refs", "build_section", "build_integrate", "build_fix",
+    "verify_notes",
 )
 ## @brief Perfiles del Worker (N8): cada trabajo se atiende con uno.
 JOB_PROFILES = ("generate", "build", "verify")
@@ -560,6 +611,9 @@ JOB_TYPE_PROFILE = {
     "verify_questions": "verify",
     "fix_question": "generate",
     "journal_compact": "build",
+    "build_inventory": "build", "build_outline": "build", "build_refs": "build",
+    "build_section": "build", "build_integrate": "build", "build_fix": "build",
+    "verify_notes": "verify",
 }
 ## @brief Enumera los estados operativos de la cola.
 # @details pending espera reclamación; claimed mantiene una reserva; done registra aceptación;
@@ -577,6 +631,8 @@ JOB_STATUSES = ("pending", "claimed", "done", "failed")
 class Job(TimestampMixin, Base):
     ## @brief Asigna el nombre SQL de la tabla de trabajos.
     __tablename__ = "jobs"
+    __table_args__ = (Index("uq_jobs_build_step_key", "build_id", "step", "step_key", unique=True,
+                            sqlite_where=text("build_id IS NOT NULL")),)
 
     ## @brief Identifica el trabajo en heartbeat, release y entregas de resultados.
     # @details Es una clave primaria entera referenciada por artefactos y decisiones del juez.
@@ -639,6 +695,9 @@ class Job(TimestampMixin, Base):
     progress: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     ## @brief Trabajo del que nace este (cadena generación → verificación → corrección).
     parent_job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
+    build_id: Mapped[int | None] = mapped_column(ForeignKey("note_builds.id", ondelete="SET NULL"), nullable=True)
+    step: Mapped[str | None] = mapped_column(String, nullable=True)
+    step_key: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 ## @brief Decisión auditable del revisor (sustituye a judge_decisions).

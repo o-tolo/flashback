@@ -51,8 +51,48 @@ def journal_compact_schema(payload, settings):
             "properties": {"journal": {"type": "string", "minLength": 1}, "journal_entry": _journal_entry()}}
 
 
+def _object(properties, required=None):
+    return {"type": "object", "additionalProperties": False, "required": required or list(properties),
+            "properties": properties}
+
+
+def _array(items):
+    return {"type": "array", "items": items}
+
+
+def build_schema(job_type):
+    string = {"type": "string"}
+    unit_id = {"type": "integer", "minimum": 1}
+    strings = _array(string)
+    ids = _array(unit_id)
+    topic = _object({"title": {"type": "string", "minLength": 1}, "objective": string, "unit_ids": ids,
+                     "prerequisites": strings, "needs_reference": {"type": "boolean"}, "reference_hints": strings})
+    discarded = _object({"unit_id": unit_id, "reason": {"enum": ["duplicate_of", "non_content", "out_of_scope"]},
+                         "duplicate_of": unit_id}, ["unit_id", "reason"])
+    section = _object({"id": string, "v": {"enum": ["ok", "bad"]},
+                       "c": _array({"enum": ["unsupported", "omission", "error", "unclear"]}),
+                       "q": {**strings, "maxItems": 3}})
+    classification = _object({"unit_id": unit_id, "class": {"enum": ["nuevo", "amplía", "cubierto", "contradice"]},
+                              "section_path": {"type": ["string", "null"]}, "note": {"type": ["string", "null"]}},
+                             ["unit_id", "class"])
+    fields = {
+        "build_inventory": {"units": _array(_object({"id": unit_id, "concepts": strings, "summary": string}))},
+        "build_outline": {"topics": _array(topic), "discarded": _array(discarded)},
+        "build_refs": {"selected": _array(_object({"unit_id": unit_id, "reason": string}))},
+        "build_section": {"markdown": {"type": "string", "minLength": 1}, "defines": strings,
+                          "gaps": strings, "conflicts": strings, "used_units": ids},
+        "build_integrate": {"classifications": _array(classification),
+                            "new_topics": _array(_object({"title": string, "objective": string, "unit_ids": ids}))},
+        "build_fix": {"markdown": {"type": "string", "minLength": 1}},
+        "verify_notes": {"sections": _array(section)},
+    }
+    return _object({**fields[job_type], "journal_entry": _journal_entry()})
+
+
 SCHEMAS = {"generate_questions": generate_questions_schema, "verify_questions": verify_questions_schema,
            "fix_question": fix_question_schema, "journal_compact": journal_compact_schema}
+for _kind in ("build_inventory", "build_outline", "build_refs", "build_section", "build_integrate", "build_fix", "verify_notes"):
+    SCHEMAS[_kind] = lambda payload, settings, kind=_kind: build_schema(kind)
 
 
 def output_schema(job_type, payload, settings):

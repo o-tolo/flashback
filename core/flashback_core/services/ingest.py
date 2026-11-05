@@ -96,12 +96,13 @@ def _embed_chunks_lazy(
 # @param markdown Texto fuente completo que se indexa; el archivo de entrada no se escribe.
 # @param settings Configuración de rutas, hashes, tamaños y proyecciones.
 # @param embedder Cliente de vectores; una respuesta None permite continuar la ingesta.
+# @param commit Si es False, deja la confirmación de la transacción al llamador.
 # @return Tupla (Document, outcome), con outcome new, changed o unchanged.
 # La reconciliación completa expira la relación chunks para recargarla después.
 # @exception UnsafePathError Si la ruta o el slug incumplen el confinamiento del curso.
 # @exception UnicodeEncodeError Si el Markdown literal no puede codificarse en UTF-8.
 # @exception SQLAlchemyError Si falla la reserva de escritura, una consulta, flush, vectores o commit.
-# @note Hace commit incluso en unchanged, sin rollback propio. La reconciliación
+# @note Hace commit incluso en unchanged salvo que commit sea False, sin rollback propio. La reconciliación
 # completa programa proyección si había fragmentos anteriores; projection_dirty
 # permite reintentar la publicación tras el commit. Conserva los estados de repaso.
 def ingest_document(
@@ -111,6 +112,8 @@ def ingest_document(
     markdown: str,
     settings: Settings,
     embedder: EmbeddingClient,
+    *,
+    commit: bool = True,
 ) -> tuple[Document, str]:
     """Idempotente. Devuelve (documento, outcome) con outcome en
     "unchanged" | "new" | "changed". Al re-trocear un documento editado
@@ -149,7 +152,10 @@ def ingest_document(
             # Restauramos las preguntas cuyo origen vuelve a estar disponible.
             _restore_source_questions(session, document)
             project_document_questions(session, document, settings)
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
         return document, "unchanged"
 
     new_sections = chunk_markdown(markdown, settings)
@@ -230,7 +236,10 @@ def ingest_document(
     if old_chunks:
         # Programamos la proyección para publicarla después del commit.
         project_document_questions(session, document, settings)
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     session.expire(document, ["chunks"])
     return document, outcome
 
@@ -308,11 +317,13 @@ def _restore_source_questions(session: Session, document: Document) -> None:
 # @param session Sesión cuyo contenido pendiente se confirma junto con el lote.
 # @param document_ids IDs solicitados, con posibles repeticiones.
 # @param settings Configuración de prioridad y contexto de generación.
-# @return Número de trabajos nuevos confirmados.
+# @param commit Si es False, deja la confirmación de la transacción al llamador.
+# @return Número de trabajos nuevos encolados.
 # @exception SQLAlchemyError Si falla la reserva de escritura, consultas, contexto SQL, flush o commit.
-# @note Hace commit aunque no encole trabajos, sin rollback propio ni llamada al modelo.
+# @note Hace commit salvo que commit sea False, sin rollback propio ni llamada al modelo.
 def enqueue_generation(
-    session: Session, document_ids: list[int], settings: Settings
+    session: Session, document_ids: list[int], settings: Settings, *, commit: bool = True,
+    priority: int | None = None
 ) -> int:
     """Confirmación manual por lote (decisión 9): encola un generate_questions por
     fragmento sin trabajo pendiente/idéntico ya encolado."""
@@ -343,11 +354,14 @@ def enqueue_generation(
                 course_id=document.course_id,
                 chunk_id=chunk.id,
                 payload=generation_payload(session, document, chunk, settings),
-                priority=settings.priority_manual,
+                priority=settings.priority_manual if priority is None else priority,
             ))
             session.flush()
             enqueued += 1
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     return enqueued
 
 

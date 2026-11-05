@@ -1,0 +1,1 @@
+<p>{% if proposal %}Modo propuesto: <strong>{{ {'identity': 'identidad', 'synthesis': 'síntesis', 'integrate': 'integración'}.get(proposal, proposal) }}</strong>. Estructura automática: <strong>{{ 'conservar' if structure == 'preserve' else 'libre' }}</strong>.{% else %}Selecciona fuentes para ver la propuesta.{% endif %}</p>

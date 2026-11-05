@@ -7,12 +7,12 @@ def csrf(response):
 
 
 def test_ui_smoke(client):
-    paths = ["/ui/", "/ui/courses", "/ui/courses/demo", "/ui/documents/1", "/ui/generation", "/ui/queue", "/ui/queue/partial", "/ui/questions", "/ui/questions/1", "/ui/logout", "/ui/courses/demo/upload", "/ui/documents/1/generate", "/ui/documents/1/reingest", "/ui/queue/gate", "/ui/queue/stop", "/ui/jobs/1/retry"]
+    paths = ["/ui/", "/ui/builds", "/ui/builds/1", "/ui/builds/1/partial", "/ui/courses/demo/builds/new", "/ui/courses/demo/builds/proposal", "/ui/courses", "/ui/courses/demo", "/ui/documents/1", "/ui/generation", "/ui/queue", "/ui/queue/partial", "/ui/questions", "/ui/questions/1", "/ui/logout", "/ui/courses/demo/upload", "/ui/documents/1/generate", "/ui/documents/1/reingest", "/ui/queue/gate", "/ui/queue/stop", "/ui/jobs/1/retry"]
     for path in paths:
         response = client.get(path, follow_redirects=False)
         assert response.status_code == 303, path
         assert response.headers["location"] == "/ui/login"
-    for path in ("/ui/logout", "/ui/courses", "/ui/courses/demo/update", "/ui/courses/demo/delete", "/ui/courses/demo/upload", "/ui/documents/1/reingest", "/ui/documents/1/generate", "/ui/queue/gate", "/ui/queue/stop", "/ui/jobs/1/retry"):
+    for path in ("/ui/builds/1/cancel", "/ui/builds/1/retry-step", "/ui/builds/1/outline", "/ui/courses/demo/builds", "/ui/documents/1/improve", "/ui/logout", "/ui/courses", "/ui/courses/demo/update", "/ui/courses/demo/delete", "/ui/courses/demo/upload", "/ui/documents/1/reingest", "/ui/documents/1/generate", "/ui/queue/gate", "/ui/queue/stop", "/ui/jobs/1/retry"):
         assert client.post(path, follow_redirects=False).status_code == 303
     assert client.get("/", follow_redirects=False).headers["location"] == "/ui/"
     login = client.get('/ui/login')
@@ -42,3 +42,12 @@ def test_ui_smoke(client):
     queue = client.get('/ui/queue')
     assert queue.status_code == 200 and 'generate_questions' in queue.text
     assert client.get('/ui/questions').status_code == 200
+
+    response = client.post('/ui/sources/upload', data={'csrf': token, 'course': 'demo', 'role': 'base'}, files={'files': ('fuente.md', b'---\ntitle: Fuente\nlanguage: es\n---\n# Tema\n\nTexto de ejemplo para el apunte.\n', 'text/markdown')}, follow_redirects=False)
+    assert response.status_code == 303, response.text
+    new = client.get('/ui/courses/demo/builds/new')
+    source_id = re.search(r'name="source_ids" value="(\d+)"', new.text).group(1)
+    response = client.post('/ui/courses/demo/builds', data={'csrf': token, 'source_ids': source_id, 'mode': 'identity'}, follow_redirects=False)
+    assert response.status_code == 303, response.text
+    detail = client.get(response.headers['location'])
+    assert detail.status_code == 200 and 'data-status="ready"' in detail.text and 'Informe de construcci' in detail.text

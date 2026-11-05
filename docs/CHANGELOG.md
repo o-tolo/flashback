@@ -4,6 +4,35 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## H6 — Constructor de apuntes (2026-11-05)
+
+**Hecho**
+- Core: `note_builds`, `note_build_sources`, `build_section_units` y `jobs.build_id/step/step_key` con índice único parcial (migración `0006`); orquestador en `services/builds.py` con encadenado dentro de la transacción de `result` (sin bucle de fondo): modos **identidad** (sin LLM), **síntesis** (inventario → esquema → referencias → redacción por tema con texto íntegro → lint → `verify_notes` → `build_fix` → cierre) e **integración** (`build_integrate`: modifica el mismo Apunte, solo reescribe las secciones afectadas; una Fuente de referencia posterior solo amplía). Verificación del plan por identidad (faltantes ⇒ repregunta ⇒ «Material sin clasificar»; ids inventados rechazados), aprobación opcional del esquema, cancelación y reintento de paso, informe, procedencia y encolado de la generación al cerrar (D9, con prioridad masiva).
+- API `POST/GET /courses/{slug}/builds`, `GET /builds/{id}`, `cancel`, `retry-step`, `approve`, `PUT outline` (C6) y contrato completo en `docs/BUILDER.md`.
+- Worker: manejadores y plantillas versionadas `build.inventory|outline|refs|section|integrate|fix|verify@1` con las reglas SY-1..8 y ST-1..8.
+- UI: pantalla «Constructor» (lista, nuevo build con modo propuesto, seguimiento por pasos con refresco, edición y aprobación del esquema, cancelar, reintentar, informe, «Mejorar con IA»).
+- Pruebas: Core 361, Worker 17 (con backend simulado), y aceptación real con el modelo local (abajo).
+
+**Aceptación con el modelo local (qwen3.6-35b-a3b, RTX 3060), 2026-11-05**
+Material: 5 recortes de `fixtures/demo-ia` (≈1 000–1 300 tokens cada uno: 3 base, 1 «referencia» —otro capítulo de los mismos apuntes, no un libro externo— y una 4ª base para integrar).
+- Síntesis (3 base + 1 referencia): `ready` en **3 662 s**, 10 secciones, 13 unidades usadas y 12 descartadas con motivo (cabeceras YAML, títulos de capítulo, encabezados sueltos), todas con veredicto `ok`, lint `warn` (L06 referencia relativa en una sección, L09 pocas palabras), 77 832 tokens de entrada y 117 342 de salida. Por paso: inventario 1 269 s (el revisor del Core rechazó dos veces un inventario incompleto del modelo; cada rechazo costó unos 5 min de GPU), esquema 250 s, redacción 1 423 s, verificación 1 171 s.
+- Integración (4ª Fuente): `ready` en **2 281 s**; mismo documento (no se crea otro), 8 unidades clasificadas e integradas, una sección nueva con aviso L09 tras agotar las 2 rondas de reparación.
+- Cancelación: el Worker liberó el trabajo en curso en **8 s** (log: `cancelado … release 200`), 0 intentos gastados, build `cancelled`.
+- **Tiempo frente a la estimación del plan** (2–5 h por ≈60 000 tokens, es decir 2–5 min por cada 1 000 tokens): se midieron ≈17 min por cada 1 000 tokens de material base (≈11 min sin los reintentos del inventario), unas 2–8 veces más lento. La estimación del plan es optimista con este hardware y razonamiento activo; con 100 páginas reales serían del orden de 10–17 horas, no 2–5.
+- Defectos encontrados y corregidos en la prueba: título por defecto «Apunte» (ahora el nombre de la asignatura) y la generación automática posterior al build competía con los builds por prioridad (ahora es masiva, 0).
+
+**Pendiente / límites**
+- Cosmético: el informe de la UI imprime en crudo el veredicto de cada sección.
+- El build de identidad se publica de forma síncrona (la petición espera a la ingesta).
+- No se probó con un libro de referencia real ni con la estimación del plan a escala de 100 páginas.
+
+**Decisiones tomadas (Propuesto → a confirmar)**
+- Unidades que siguen sin tema tras `BUILD_PLAN_ROUNDS` ⇒ último tema «Material sin clasificar» (anotado en el informe).
+- Esquema por bloques cuando los inventarios superan `BUILD_OUTLINE_MAX_TOKENS`: se concatenan los temas sin LLM de fusión.
+- Una sección con aviso tras `BUILD_FIX_ROUNDS` no detiene el build: termina `ready` con aviso.
+
+**Dependencias nuevas:** ninguna.
+
 ## H5 — Extractores, Fuentes y unidades (2026-11-05)
 
 **Hecho**

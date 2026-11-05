@@ -1,6 +1,6 @@
 """Valida los resultados del Worker y aplica sus efectos transaccionales."""
 
-from ..models import DocumentChunk, Question, Verification
+from ..models import DocumentChunk, NoteBuild, Question, Verification
 from .dedup import check_duplicate
 from .questions import create_reviewable_question
 from .schemas import output_schema, schema_errors
@@ -28,6 +28,62 @@ def validate_output(job, output, settings):
     if not errors and job.type == "fix_question" and output["result"] == "fixed" and output["question"] is not None:
         _, errors = validate_questions({"questions": [output["question"]], "skipped_reason": None,
                                         "journal_entry": output["journal_entry"]}, 1, settings)
+    if not errors and job.type in ("build_inventory", "build_outline", "build_refs", "build_section", "build_integrate", "verify_notes"):
+        errors.extend(_build_identity_errors(job, output))
+    return errors
+
+
+def _build_identity_errors(job, output):
+    """Comprueba que el resultado solo menciona identidades entregadas al Worker."""
+    payload, errors = job.payload, []
+    if job.type == "build_inventory":
+        expected = {u["id"] for u in payload["units"]}
+        actual = [u["id"] for u in output["units"]]
+        if set(actual) != expected or len(actual) != len(set(actual)):
+            errors.append("units: el inventario debe incluir cada unidad entregada una sola vez")
+    elif job.type == "build_outline":
+        expected = {u.get("unit_id", u.get("id")) for u in payload.get("inventories", payload.get("units", []))}
+        mentioned = {i for topic in output["topics"] for i in topic["unit_ids"]}
+        for discarded in output["discarded"]:
+            mentioned.add(discarded["unit_id"])
+            if discarded["reason"] == "duplicate_of" and "duplicate_of" not in discarded:
+                errors.append("discarded: duplicate_of requiere identificar la unidad duplicada")
+            if "duplicate_of" in discarded:
+                mentioned.add(discarded["duplicate_of"])
+        if mentioned - expected:
+            errors.append(f"outline: unidades desconocidas {sorted(mentioned - expected)}")
+    elif job.type == "build_refs":
+        expected = {u.get("unit_id", u.get("id")) for u in payload["candidates"]}
+        if {u["unit_id"] for u in output["selected"]} - expected:
+            errors.append("selected: contiene unidades ajenas a los candidatos")
+    elif job.type == "build_section":
+        expected = {u["id"] for u in payload["base_units"] + payload["reference_units"]}
+        if set(output["used_units"]) - expected:
+            errors.append("used_units: contiene unidades no entregadas")
+    elif job.type == "build_integrate":
+        expected = {u["id"] for u in payload.get("new_units", payload.get("units", []))}
+        actual = [item["unit_id"] for item in output["classifications"]]
+        mentioned = {i for topic in output["new_topics"] for i in topic["unit_ids"]}
+        if set(actual) != expected or len(actual) != len(set(actual)) or mentioned - expected:
+            errors.append("classifications: debe clasificar cada unidad entregada una sola vez")
+        paths = {section['heading_path'] for section in payload.get('existing_index', [])}
+        for item in output['classifications']:
+            if (item['class'] in ('amplía', 'contradice') or item.get('section_path') is not None) and item.get('section_path') not in paths:
+                errors.append("section_path: debe identificar una sección existente")
+        new_ids = {item['unit_id'] for item in output['classifications'] if item['class'] == 'nuevo'}
+        topic_ids = [uid for topic in output['new_topics'] for uid in topic['unit_ids']]
+        if set(topic_ids) != new_ids or len(topic_ids) != len(set(topic_ids)):
+            errors.append("new_topics: debe asignar cada unidad nueva a un único tema")
+    elif job.type == "verify_notes":
+        sections = output["sections"]
+        expected = payload.get("sections", [{"id": payload.get("section_id")}])
+        if len(sections) != 1 or len(expected) != 1 or sections[0]["id"] != expected[0]["id"]:
+            errors.append("sections: debe contener el identificador de la sección entregada")
+        for section in sections:
+            if any(len(quote.split()) > 12 for quote in section["q"]):
+                errors.append("q: las citas admiten hasta 12 palabras")
+            if section["v"] == "ok" and section["q"]:
+                errors.append("q: solo se admiten citas con veredicto bad")
     return errors
 
 
@@ -67,6 +123,12 @@ def process_generate_questions(session, job, output, settings, embedder, run):
 
 
 def process_result(session, job, output, settings, embedder, run):
+    if job.build_id:
+        build = session.get(NoteBuild, job.build_id)
+        if build is not None and build.status == "cancelled":
+            return {"cancelled": True}
+        from .builds import advance
+        return advance(session, job, output, settings, embedder)
     if job.type == "generate_questions":
         return process_generate_questions(session, job, output, settings, embedder, run)
     if job.type == "verify_questions":

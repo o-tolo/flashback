@@ -28,6 +28,12 @@ def test_upgrade_from_empty_matches_models_and_seeds(settings, monkeypatch):
         with engine.connect() as conn:
             assert conn.execute(text("SELECT name FROM review_groups WHERE id=1")).scalar() == "General"
             triggers = {r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='trigger'"))}
+            index_sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='index' "
+                                          "AND name='uq_jobs_build_step_key'")).scalar_one()
+            assert "UNIQUE INDEX" in index_sql and "WHERE build_id IS NOT NULL" in index_sql
+            foreign_keys = conn.exec_driver_sql("PRAGMA foreign_key_list(jobs)").all()
+            assert any(fk[2] == "note_builds" and fk[3] == "build_id" and fk[6] == "SET NULL"
+                       for fk in foreign_keys)
         assert "flashback_sync_questions_insert" in triggers
     finally:
         engine.dispose()

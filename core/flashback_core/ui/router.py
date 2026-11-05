@@ -448,3 +448,227 @@ def source_delete(source_id: int, request: Request, form=Depends(csrf), session:
     slug = source.course.slug
     delete_source(session, source, request.app.state.settings)
     return redirect(f"/ui/sources?course={slug}")
+
+
+# El constructor comparte los servicios y las transacciones del Core.
+def build_or_404(session, build_id):
+    from ..models import NoteBuild
+    build = session.get(NoteBuild, build_id)
+    if build is None:
+        raise HTTPException(404, "Construcción no encontrada")
+    return build
+
+
+def build_sources(session, build):
+    from ..models import NoteBuildSource, Source
+    return list(session.scalars(select(Source).join(NoteBuildSource).where(
+        NoteBuildSource.build_id == build.id).order_by(NoteBuildSource.ordinal)))
+
+
+@router.get("/builds")
+def builds_list(request: Request, course: str = "", session: Session = Depends(get_session)):
+    from ..models import NoteBuild
+    query = select(NoteBuild, Course).join(Course, NoteBuild.course_id == Course.id).order_by(NoteBuild.id.desc())
+    if course:
+        query = query.where(Course.slug == course)
+    return page(request, "builds.html", builds=session.execute(query).all(),
+                courses=session.scalars(select(Course).order_by(Course.name)).all(), selected_course=course)
+
+
+def selected_build_sources(session, course, ids):
+    from ..models import Source
+    sources = []
+    for value in ids:
+        try:
+            source = session.get(Source, int(value))
+        except (TypeError, ValueError):
+            raise HTTPException(422, "Identificador de fuente inválido.")
+        if source is None or source.course_id != course.id or source.extract_status != "ok":
+            raise HTTPException(422, "Las fuentes deben estar extraídas y pertenecer a la asignatura.")
+        sources.append(source)
+    return sources
+
+
+@router.get("/courses/{slug}/builds/new")
+def build_new(slug: str, request: Request, session: Session = Depends(get_session)):
+    from ..models import Source
+    course = courses._get_course(session, slug)
+    sources = session.scalars(select(Source).where(Source.course_id == course.id, Source.extract_status == "ok").order_by(Source.id)).all()
+    selected = request.query_params.getlist("source_ids")
+    return page(request, "build_new.html", course=course, sources=sources, selected=selected)
+
+
+@router.get("/courses/{slug}/builds/proposal")
+def build_proposal(slug: str, request: Request, session: Session = Depends(get_session)):
+    from ..services.builds import propose_mode
+    course = courses._get_course(session, slug)
+    sources = selected_build_sources(session, course, request.query_params.getlist("source_ids"))
+    mode = propose_mode(session, course, sources, request.app.state.settings) if sources else None
+    structure = "preserve" if sum(s.role == "base" for s in sources) == 1 else "free"
+    return page(request, "build_proposal.html", proposal=mode, structure=structure, sources=sources)
+
+
+@router.post("/courses/{slug}/builds")
+def build_create(slug: str, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    from ..services.builds import create_build, start_build
+    try:
+        begin_write(session)
+        course = courses._get_course(session, slug)
+        ids = [s.id for s in selected_build_sources(session, course, form.getlist("source_ids"))]
+        build = create_build(session, course, ids, request.app.state.settings,
+                             mode=str(form.get("mode") or "") or None,
+                             structure=str(form.get("structure") or "") or None,
+                             title=str(form.get("title") or "").strip() or None,
+                             language=str(form.get("language") or "").strip() or None)
+        start_build(session, build, request.app.state.settings, request.app.state.embedder)
+        session.commit()
+        return redirect(f"/ui/builds/{build.id}")
+    except (ApiError, HTTPException, ValueError, OSError, NotImplementedError) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+def build_data(request, session, build):
+    from ..models import SourceUnit
+    jobs = list(session.scalars(select(Job).where(Job.build_id == build.id).order_by(Job.id)))
+    durations = {}
+    for kind, duration in session.execute(select(GenerationRun.kind, GenerationRun.duration_ms).where(GenerationRun.duration_ms > 0)):
+        durations.setdefault(kind, []).append(duration / 1000)
+    medians = {kind: statistics.median(values) for kind, values in durations.items()}
+    if not hasattr(request.app.state, "ui_claimed_since"):
+        request.app.state.ui_claimed_since = {}
+    observed = request.app.state.ui_claimed_since
+    for job in jobs:
+        median = medians.get(job.type)
+        if job.status == "claimed":
+            job.ui_eta = max(0, median - (time.monotonic() - observed.setdefault(job.id, time.monotonic()))) if median is not None else None
+        else:
+            observed.pop(job.id, None)
+            job.ui_eta = median
+    steps = [(label, [job for job in jobs if job.step in keys]) for label, keys in (
+        ("Inventario", ("inventory",)), ("Esquema", ("outline", "integrate")), ("Referencias", ("refs",)),
+        ("Redacción", ("section",)), ("Lint", ("lint",)), ("Verificación", ("verify",)),
+        ("Reparación", ("fix",)), ("Cierre", ("finish", "close")))]
+    pending = [j for j in jobs if j.status in ("pending", "claimed")]
+    eta = sum(j.ui_eta for j in pending) if pending and all(j.ui_eta is not None for j in pending) else None
+    sources = build_sources(session, build)
+    units = [unit for source in sources if source.role == "base" for unit in source.units]
+    report = build.report or {}
+    report_ids = set(report.get("used_units", [])) | {item["unit_id"] for item in report.get("discarded", [])}
+    report_units = {u.id: u for u in session.scalars(select(SourceUnit).where(SourceUnit.id.in_(report_ids)))} if report_ids else {}
+    return dict(build=build, course=session.get(Course, build.course_id), sources=sources,
+                units=units, report_units=report_units, jobs=jobs, steps=steps, eta=eta,
+                document=session.get(Document, build.document_id) if build.document_id else None,
+                failed=next((j for j in reversed(jobs) if j.status == "failed"), None))
+
+
+@router.get("/builds/{build_id}")
+def build_detail(build_id: int, request: Request, session: Session = Depends(get_session)):
+    return page(request, "build_detail.html", **build_data(request, session, build_or_404(session, build_id)))
+
+
+@router.get("/builds/{build_id}/partial")
+def build_partial(build_id: int, request: Request, session: Session = Depends(get_session)):
+    return page(request, "build_partial.html", **build_data(request, session, build_or_404(session, build_id)))
+
+
+@router.post("/builds/{build_id}/cancel")
+def build_cancel(build_id: int, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    from ..services.builds import cancel_build
+    try:
+        begin_write(session)
+        cancel_build(session, build_or_404(session, build_id))
+        session.commit()
+        return redirect(f"/ui/builds/{build_id}")
+    except (ApiError, HTTPException) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+@router.post("/builds/{build_id}/retry-step")
+def build_retry(build_id: int, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    from ..services.builds import retry_step
+    try:
+        begin_write(session)
+        retry_step(session, build_or_404(session, build_id))
+        session.commit()
+        return redirect(f"/ui/builds/{build_id}")
+    except (ApiError, HTTPException) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+@router.post("/builds/{build_id}/outline")
+def build_outline(build_id: int, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    from ..services.builds import outline_coverage, update_outline, approve_outline
+    try:
+        begin_write(session)
+        build = build_or_404(session, build_id)
+        if build.status != "outline_ready" or not build.outline:
+            raise HTTPException(409, "El esquema ya no está pendiente de aprobación.")
+        old = build.outline
+        topics = []
+        for i, topic in enumerate(old["topics"]):
+            title = str(form.get(f"title_{i}", "")).strip()
+            objective = str(form.get(f"objective_{i}", "")).strip()
+            if not title:
+                raise HTTPException(422, "Cada tema necesita un título.")
+            topics.append({**topic, "title": title, "objective": objective, "unit_ids": []})
+        units = [unit for source in build_sources(session, build) if source.role == "base" for unit in source.units]
+        discarded = []
+        for unit in units:
+            choice = str(form.get(f"unit_{unit.id}", ""))
+            if choice == "discard":
+                reason = str(form.get(f"reason_{unit.id}", ""))
+                if reason not in ("duplicate_of", "non_content", "out_of_scope"):
+                    raise HTTPException(422, f"Selecciona un motivo para descartar la unidad {unit.id}.")
+                item = {"unit_id": unit.id, "reason": reason}
+                if reason == "duplicate_of":
+                    duplicate = str(form.get(f"duplicate_{unit.id}", ""))
+                    if not duplicate.isdigit() or int(duplicate) not in {u.id for u in units} or int(duplicate) == unit.id:
+                        raise HTTPException(422, f"Indica una unidad duplicada válida para {unit.id}.")
+                    item["duplicate_of"] = int(duplicate)
+                discarded.append(item)
+            elif choice.isdigit() and int(choice) < len(topics):
+                topics[int(choice)]["unit_ids"].append(unit.id)
+            else:
+                raise HTTPException(422, f"Asigna o descarta la unidad {unit.id}.")
+        outline = {**old, "topics": topics, "discarded": discarded}
+        if outline_coverage(outline, [unit.id for unit in units]):
+            raise HTTPException(422, "El esquema debe contabilizar todas las unidades base.")
+        update_outline(session, build, outline)
+        if form.get("action") == "approve":
+            approve_outline(session, build, request.app.state.settings, request.app.state.embedder)
+        session.commit()
+        return redirect(f"/ui/builds/{build.id}")
+    except (ApiError, HTTPException, ValueError) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+@router.post("/documents/{document_id}/improve")
+def document_improve(document_id: int, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    from io import BytesIO
+    from ..models import NoteBuildSource, Source
+    from ..services.builds import create_build, start_build
+    from ..services.sources import add_source
+    try:
+        document = course_document(session, document_id)
+        if document.lint_status not in ("warn", "error"):
+            raise HTTPException(409, "Este apunte no tiene avisos de lint.")
+        sources = list(session.scalars(select(Source).join(NoteBuildSource).where(
+            NoteBuildSource.build_id == document.build_id, Source.role == "base").order_by(NoteBuildSource.ordinal))) if document.build_id else []
+        if not sources:
+            markdown = course_path(request.app.state.settings, document.course.slug, document.relative_path).read_bytes()
+            source, _ = add_source(session, document.course, f"documento-{document.id}.md", BytesIO(markdown), "base", request.app.state.settings, request.app.state.embedder)
+            if source.role != "base":
+                raise HTTPException(409, "El contenido ya existe como fuente de referencia; selecciona una fuente base.")
+            sources = [source]
+        build = create_build(session, document.course, [s.id for s in sources], request.app.state.settings,
+                             mode="synthesis", structure="preserve", title=document.title, language=None)
+        start_build(session, build, request.app.state.settings, request.app.state.embedder)
+        session.commit()
+        return redirect(f"/ui/builds/{build.id}")
+    except (ApiError, HTTPException, ValueError, OSError, NotImplementedError) as exc:
+        session.rollback()
+        return error(request, exc)

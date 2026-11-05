@@ -28,5 +28,12 @@
       status.textContent = permission === 'granted' ? 'Notificaciones activadas.' : 'No se han activado las notificaciones.';
     });
   });
-  document.addEventListener('htmx:afterSwap', event => {renderMath(event.detail.target); inspectQueue();});
+  document.addEventListener('htmx:afterSwap', event => {
+    renderMath(event.detail.target); inspectQueue();
+    const activity = event.detail.target;
+    if (activity.id === 'build-activity') {
+      const status = activity.querySelector('.build-snapshot')?.dataset.status;
+      if (status !== activity.dataset.initialStatus && ['outline_ready', 'ready'].includes(status)) window.location.reload();
+    }
+  });
 })();

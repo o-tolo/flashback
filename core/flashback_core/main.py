@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from . import errors, ui
 from .config import Settings, get_settings
 from .db import make_engine, make_session_factory
-from .routers import courses, flags, integrity, jobs, reviews, mobile_sync, planning, queue, stats, operations, lint, sources
+from .routers import courses, flags, integrity, jobs, reviews, mobile_sync, planning, queue, stats, operations, lint, sources, builds
 from .scheduler.fsrs import FSRSScheduler
 from .security import DeviceAuthMiddleware
 from .services.embeddings import EmbeddingClient
@@ -69,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(operations.router)
     app.include_router(lint.router)
     app.include_router(sources.router)
+    app.include_router(builds.router)
     ui.install(app)
 
     ## @brief Indica que la aplicación responde a peticiones HTTP.

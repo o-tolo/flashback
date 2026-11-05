@@ -11,12 +11,17 @@ from .backends.base import Cancelled
 from .budget import InputTooLarge, check_budget
 from .config import Settings, load_profiles
 from .core_client import CoreClient, CoreError, CoreStopped
-from .handlers import generate_questions, journal_compact, verify_questions, fix_question
+from .handlers import (generate_questions, journal_compact, verify_questions, fix_question,
+                       build_inventory, build_outline, build_refs, build_section,
+                       build_integrate, build_fix, verify_notes)
 from .profiles import JOB_PROFILES, build_backends
 from .validate import validate
 
 HANDLERS = {"generate_questions": generate_questions, "journal_compact": journal_compact,
-            "verify_questions": verify_questions, "fix_question": fix_question}
+            "verify_questions": verify_questions, "fix_question": fix_question,
+            "build_inventory": build_inventory, "build_outline": build_outline, "build_refs": build_refs,
+            "build_section": build_section, "build_integrate": build_integrate,
+            "build_fix": build_fix, "verify_notes": verify_notes}
 
 
 class Worker:
@@ -30,7 +35,7 @@ class Worker:
         profiles = sorted(set(self.backends) & {profile for kind, profile in JOB_PROFILES.items() if kind in HANDLERS})
         types = sorted(k for k, v in JOB_PROFILES.items() if v in profiles and k in HANDLERS)
         if not types:
-            raise ValueError("No hay perfiles con manejadores H1")
+            raise ValueError("No hay perfiles con manejadores")
         response = self.core.claim(profiles, types, {"json_schema": True})
         job = response.get("job")
         if job:
@@ -79,6 +84,9 @@ class Worker:
             profile, backend = self.profiles[job["profile"]], self.backends[job["profile"]]
             template, messages = HANDLERS[kind].prepare(job["input"])
             params = dict(profile.get("params") or {})
+            if kind == "build_section":
+                params["temperature"] = 0.1
+            enable_thinking = True if kind.startswith("build_") else profile.get("enable_thinking", True)
             run.update(backend=profile.get("backend_config", {}).get("type", profile.get("backend_name", "")),
                        model=profile.get("model", profile.get("backend_config", {}).get("model", "")),
                        prompt_id=template.ID, prompt_version=template.VERSION, params=params)
@@ -88,7 +96,7 @@ class Worker:
                 check_budget(backend, messages, job["output_schema"], self.settings.min_free_tokens)
                 if self.settings.persist_prompt_text:
                     run["prompt_text"] = json.dumps(messages, ensure_ascii=False)
-                result = backend.chat(messages, job["output_schema"], params, profile.get("enable_thinking", True), update, is_cancelled)
+                result = backend.chat(messages, job["output_schema"], params, enable_thinking, update, is_cancelled)
                 run["tokens_in"] += result.tokens_in
                 run["tokens_out"] += result.tokens_out
                 if is_cancelled():

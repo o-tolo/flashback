@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..db import begin_write
-from ..models import QUEUE_MODES, Job, QueueControl, utcnow
+from ..models import QUEUE_MODES, Job, NoteBuild, QueueControl, utcnow
 
 
 def get_control(session: Session, settings: Settings) -> QueueControl:
@@ -68,6 +68,8 @@ def gate_reason(control: QueueControl, settings: Settings, now: datetime | None 
 
 def requeue_expired(session: Session, settings: Settings) -> None:
     now = utcnow()
+    expired = list(session.scalars(select(Job).where(Job.status == "claimed", Job.lease_expires_at < now,
+                                                    Job.build_id.is_not(None))))
     session.execute(text(
         "UPDATE jobs SET status='failed', error='max intentos agotados', cancel_requested=0, progress=NULL "
         "WHERE status='claimed' AND lease_expires_at < :now AND attempts >= :max"),
@@ -76,6 +78,17 @@ def requeue_expired(session: Session, settings: Settings) -> None:
         "UPDATE jobs SET status='pending', claimed_by=NULL, lease_expires_at=NULL, cancel_requested=0, progress=NULL "
         "WHERE status='claimed' AND lease_expires_at < :now AND attempts < :max"),
         {"now": now, "max": settings.job_max_attempts})
+    for job in expired:
+        session.refresh(job)
+        build = session.get(NoteBuild, job.build_id)
+        if build is None:
+            continue
+        if build.status == "cancelled":
+            job.status, job.error, job.claimed_by = "failed", "cancelado", None
+            job.cancel_requested, job.lease_expires_at = False, None
+        elif job.status == "failed" and build.status not in ("ready", "failed"):
+            build.status, build.error, build.finished_at = "failed", f"{job.step}: {job.error}", now
+    session.flush()
 
 
 def claim(session: Session, worker_id: str, settings: Settings,
@@ -137,7 +150,11 @@ def release(session: Session, job_id: int, worker_id: str, settings: Settings) -
     if job is None or job.status != "claimed" or job.claimed_by != worker_id:
         session.rollback()
         return None
-    job.status, job.claimed_by, job.lease_expires_at = "pending", None, None
+    build = session.get(NoteBuild, job.build_id) if job.build_id else None
+    cancelled = build is not None and build.status == "cancelled"
+    job.status, job.claimed_by, job.lease_expires_at = ("failed" if cancelled else "pending"), None, None
+    if cancelled:
+        job.error = "cancelado"
     job.attempts = max(0, job.attempts - 1)
     job.cancel_requested, job.progress = False, None
     control = get_control(session, settings)
@@ -161,6 +178,11 @@ def fail(session: Session, job_id: int, worker_id: str, settings: Settings, *,
         job.status = "failed"
     else:
         job.status, job.claimed_by = "pending", None
+    build = session.get(NoteBuild, job.build_id) if job.build_id else None
+    if build is not None and build.status == "cancelled":
+        job.status, job.error = "failed", "cancelado"
+    elif build is not None and job.status == "failed" and build.status != "ready":
+        build.status, build.error, build.finished_at = "failed", f"{job.step}: {job.error}", utcnow()
     session.commit()
     return job
 
