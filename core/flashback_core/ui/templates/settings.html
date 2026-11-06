@@ -1,18 +1,21 @@
 {% extends "base.html" %}
 {% block title %}Ajustes{% endblock %}
 {% block content %}
-<h1>Ajustes</h1>
-<section><h2>Copias de seguridad</h2>
+<div class="page-head"><p class="eyebrow">Sistema</p><h1>Ajustes</h1><p class="lead">Copias de seguridad, dispositivos conectados y configuración. Normalmente no hace falta tocar nada aquí.</p></div>
+<section class="card"><h2>Copias de seguridad</h2>
+<p>Se hacen solas, pero puedes forzar una. Hay tres tipos: la base de datos completa («db»), las preguntas en texto («questions») y el historial de repasos («reviews»).</p>
 {% for kind, item in backups.items() %}
 <div {% if item.stale %}class="alert" role="alert"{% endif %}>
-  <strong>{{ kind }}</strong>:
-  {% if item.run %}{{ item.run.created_at }} UTC · hace {{ '%.1f'|format(item.age_hours) }} h · {{ item.run.path }}{% else %}sin copia registrada{% endif %}
+  <strong>{{ {'db': 'Base de datos', 'questions': 'Preguntas', 'reviews': 'Historial de repasos'}.get(kind, kind) }}</strong>:
+  {% if item.run %}{{ item.run.created_at }} UTC · hace {{ '%.1f'|format(item.age_hours) }} h · <small>{{ item.run.path }}</small>{% else %}sin copia registrada{% endif %}
   {% if item.stale %} — Aviso: copia atrasada o inexistente{% endif %}
 </div>
 {% endfor %}
-<form action="/ui/settings/backup" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Copia ahora</button></form>
+<p class="hint">Las copias están en este mismo ordenador. Cópialas de vez en cuando a otro disco o a la nube.</p>
+<form action="/ui/settings/backup" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Hacer copia ahora</button></form>
 </section>
-<section><h2>Dispositivos</h2><ul>{% for token, role in devices %}<li>{{ token }} · {{ role }}</li>{% else %}<li>No hay dispositivos configurados.</li>{% endfor %}</ul></section>
-<section><h2>Versiones</h2><dl>{% for name, value in versions.items() %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}</dl></section>
-<section><h2>Configuración efectiva</h2>{% for group, entries in groups.items() %}<details><summary>{{ group }}</summary><dl>{% for name, value in entries %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}</dl></details>{% endfor %}</section>
+<section class="card"><h2>Dispositivos</h2><p>Cada dispositivo (el móvil, el Worker, tú en este panel) se identifica con un token. Aquí solo se ven abreviados; se crean desde la terminal con <code>flashback-core devices add</code>.</p><div class="table-wrap" style="margin-top:0"><table><thead><tr><th>Token</th><th>Para qué sirve</th></tr></thead><tbody>{% for token, role in devices %}<tr><td><code>{{ token }}</code></td><td>{{ {'admin': 'Administrar (este panel)', 'worker': 'Worker (ejecuta la IA)', 'sync': 'Móvil (sincronización y repaso)', 'review': 'Repaso'}.get(role, role) }}</td></tr>{% else %}<tr><td colspan="2">No hay dispositivos configurados.</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="card"><h2>La IA y el Worker</h2><p>Qué modelo usa cada tarea (generar, construir apuntes, verificar) se decide en el archivo de perfiles del Worker, en <code>~/.config/flashback/worker-profiles.yaml</code> (o el archivo al que apunte <code>WORKER_PROFILES_FILE</code> en <code>worker.env</code>). Puedes alternar entre el modelo local y Codex con <code>deploy/switch-worker-profile.sh local|codex</code>. Después reinicia el Worker.</p></section>
+<details class="card"><summary>Versiones</summary><dl class="kv" style="margin-top:12px">{% for name, value in versions.items() %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}</dl></details>
+<details class="card"><summary>Configuración efectiva (avanzado)</summary><p class="hint">Valores con los que se ejecuta el Core. Se cambian en <code>core.env</code>.</p>{% for group, entries in groups.items() %}<details><summary>{{ group }}</summary><dl>{% for name, value in entries %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}</dl></details>{% endfor %}</details>
 {% endblock %}

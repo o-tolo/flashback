@@ -101,13 +101,30 @@ def test_health(fake_codex, monkeypatch):
 
 
 @pytest.mark.parametrize("profile", ["generate", "build"])
-def test_codex_forbidden_for_other_profiles(tmp_path, profile):
+def test_codex_requires_allow_external_for_other_profiles(tmp_path, profile):
     config = tmp_path / "profiles.yaml"
     config.write_text(f"backends:\n  remote:\n    type: codex_cli\nprofiles:\n  {profile}:\n    backend: remote\n    model: modelo\n")
-    with pytest.raises(ValueError, match="no admite codex_cli"):
+    with pytest.raises(ValueError, match="allow_external"):
         load_profiles(Settings(profiles_file=str(config)))
-    with pytest.raises(ValueError, match="no admite codex_cli"):
+    with pytest.raises(ValueError, match="allow_external"):
         build_backends({profile: {"backend_config": {"type": "codex_cli"}}})
+
+
+@pytest.mark.parametrize("profile", ["generate", "build"])
+def test_codex_allowed_with_explicit_opt_in_and_effort(tmp_path, profile):
+    config = tmp_path / "profiles.yaml"
+    config.write_text(f"backends:\n  remote:\n    type: codex_cli\n    allow_external: true\nprofiles:\n  {profile}:\n    backend: remote\n    model: modelo\n    effort: high\n")
+    backend = build_backends(load_profiles(Settings(profiles_file=str(config))))[profile]
+    assert backend.model == "modelo" and backend.effort == "high"
+
+
+def test_effort_is_passed_to_codex_and_validated(fake_codex):
+    executable, log = fake_codex
+    make_worker(FakeCore(job()), CodexCLIBackend("m", executable=str(executable), effort="xhigh"), "verify").run_once()
+    args = json.loads(log.read_text())["args"]
+    assert args[args.index("-c") + 1] == 'model_reasoning_effort="xhigh"'
+    with pytest.raises(ValueError, match="effort"):
+        CodexCLIBackend("m", effort="turbo")
 
 
 def test_verify_configuration_and_warning(tmp_path, caplog):
@@ -116,3 +133,9 @@ def test_verify_configuration_and_warning(tmp_path, caplog):
     backend = build_backends(load_profiles(Settings(profiles_file=str(config))))["verify"]
     assert backend.model == "modelo" and backend.timeout_s == 12
     assert "servicio externo" in caplog.text
+
+
+def test_executable_can_be_configured(tmp_path):
+    config = tmp_path / "profiles.yaml"
+    config.write_text("backends:\n  remote:\n    type: codex_cli\n    executable: /opt/codex/bin/codex\nprofiles:\n  verify:\n    backend: remote\n    model: modelo\n")
+    assert build_backends(load_profiles(Settings(profiles_file=str(config))))["verify"].executable == "/opt/codex/bin/codex"

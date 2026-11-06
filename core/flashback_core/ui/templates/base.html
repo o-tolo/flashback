@@ -1,3 +1,25 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{% block title %}Flashback{% endblock %} · Flashback</title><link rel="stylesheet" href="/ui/static/app.css"><link rel="stylesheet" href="/ui/static/katex/katex.min.css"><script defer src="/ui/static/htmx.min.js"></script><script defer src="/ui/static/katex/katex.min.js"></script><script defer src="/ui/static/katex/auto-render.min.js"></script><script defer src="/ui/static/app.js"></script></head>
-<body><header class="top"><div class="shell top-inner"><a class="brand" href="/ui/">Flashback <span>Core</span></a><nav aria-label="Navegación principal"><a href="/ui/courses">Asignaturas</a><a href="/ui/sources">Fuentes</a><a href="/ui/builds">Constructor</a><a href="/ui/generation">Generación</a><a href="/ui/queue">Cola</a><a href="/ui/questions">Preguntas</a><a href="/ui/verification">Verificación</a><a href="/ui/stats">Estadísticas</a><a href="/ui/settings">Ajustes</a></nav>{% if request.url.path != '/ui/login' %}<form action="/ui/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="link" type="submit">Salir</button></form>{% endif %}</div></header><main class="shell">{% if message %}<div class="alert" role="alert">{{ message }}</div>{% endif %}{% block content %}{% endblock %}</main><footer class="shell">Flashback Core · Administración</footer></body></html>
+{% set path = request.url.path %}
+{% set ai_current = path.startswith(('/ui/generation', '/ui/queue', '/ui/verification', '/ui/builds', '/ui/sources')) %}
+<body><header class="top"><div class="shell top-inner"><a class="brand" href="/ui/">Flashback <span>Core</span></a>
+{% if path != '/ui/login' %}<nav aria-label="Navegación principal">
+<a class="nav-link {{ 'current' if path == '/ui/' }}" href="/ui/">Inicio</a>
+<a class="nav-link {{ 'current' if path.startswith('/ui/courses') or path.startswith('/ui/documents') }}" href="/ui/courses">Asignaturas</a>
+<a class="nav-link {{ 'current' if path.startswith('/ui/questions') }}" href="/ui/questions">Preguntas</a>
+<details class="menu {{ 'current' if ai_current }}"><summary>Trabajo de la IA</summary><div class="menu-panel">
+<a href="/ui/generation"><strong>Generar preguntas</strong><small>Pide a la IA preguntas a partir de tus apuntes.</small></a>
+<a href="/ui/queue"><strong>Cola de trabajos</strong><small>Qué está haciendo la IA ahora y cuándo se le deja trabajar.</small></a>
+<a href="/ui/verification"><strong>Verificación y calidad</strong><small>Preguntas que has marcado y calidad por modelo.</small></a>
+<a href="/ui/builds"><strong>Constructor de apuntes</strong><small>Crea un apunte limpio a partir de varias fuentes.</small></a>
+<a href="/ui/sources"><strong>Fuentes originales</strong><small>Material de origen (md, txt, pdf) para el constructor.</small></a>
+</div></details>
+<a class="nav-link {{ 'current' if path.startswith('/ui/stats') }}" href="/ui/stats">Estadísticas</a>
+<a class="nav-link {{ 'current' if path == '/ui/help' }}" href="/ui/help">Ayuda</a>
+</nav>
+<div class="top-tools">
+{% if status %}{% if not status.worker %}{% set sc = 'error' if status.waiting else 'warn' %}{% set st = 'Worker desconectado' %}{% elif not status.gate_open and status.waiting %}{% set sc = 'warn' %}{% set st = 'Cola pausada' %}{% elif status.running %}{% set sc = 'ok' %}{% set st = 'La IA está trabajando' %}{% else %}{% set sc = 'ok' %}{% set st = 'Todo en orden' %}{% endif %}
+<a class="status {{ sc }}" href="/ui/queue" title="Worker {{ 'conectado' if status.worker else 'desconectado' }} · compuerta {{ 'abierta' if status.gate_open else 'cerrada' }} · {{ status.waiting }} en espera · {{ status.running }} en curso"><i></i><span>{{ st }}{% if status.waiting %} · <span class="long">{{ status.waiting }} en espera</span>{% endif %}</span></a>{% endif %}
+<a class="nav-link {{ 'current' if path.startswith('/ui/settings') }}" href="/ui/settings">Ajustes</a>
+<form action="/ui/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="link" type="submit">Salir</button></form></div>{% endif %}
+</div></header><main class="shell">{% if message %}<div class="alert" role="alert">{{ message }}</div>{% endif %}{% block content %}{% endblock %}</main><footer class="shell"><span>Flashback Core · panel de administración</span><span><a href="/ui/help">¿Cómo funciona esto?</a></span></footer></body></html>

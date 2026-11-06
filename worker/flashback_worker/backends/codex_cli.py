@@ -14,11 +14,14 @@ from .base import Cancelled, ChatResult, LLMBackend
 
 
 class CodexCLIBackend(LLMBackend):
-    def __init__(self, model, timeout_s=300, context_size=128000, executable="codex"):
+    def __init__(self, model, timeout_s=300, context_size=128000, executable="codex", effort=""):
         if not model or float(timeout_s) <= 0 or int(context_size) <= 0:
             raise ValueError("codex_cli requiere model, timeout_s y context_size válidos")
         self.model, self.timeout_s, self._context_size = model, float(timeout_s), int(context_size)
         self.executable = executable
+        if effort and effort not in ("minimal", "low", "medium", "high", "xhigh"):
+            raise ValueError("effort debe ser minimal, low, medium, high o xhigh")
+        self.effort = effort
 
     def health(self):
         try:
@@ -44,6 +47,7 @@ class CodexCLIBackend(LLMBackend):
             schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
             prompt = "\n\n".join(f"[{message['role']}]\n{message['content']}" for message in messages)
             command = [self.executable, "-a", "never", "exec", "--sandbox", "read-only", "--model", self.model,
+                       *(["-c", f'model_reasoning_effort="{self.effort}"'] if self.effort else []),
                        "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                        "--output-schema", str(schema_path), "--output-last-message", str(output_path), "--json", "-"]
             start = time.monotonic()

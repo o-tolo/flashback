@@ -32,6 +32,11 @@ class Settings:
                    min_free_tokens=int(os.getenv("WORKER_MIN_FREE_TOKENS", "8192")))
 
 
+def external_allowed(spec, backend) -> bool:
+    """Los perfiles generate/build solo usan un servicio externo si se declara de forma explícita."""
+    return bool(spec.get("allow_external", backend.get("allow_external", False)))
+
+
 def load_profiles(settings: Settings) -> dict:
     if settings.validation_retries < 0 or settings.min_free_tokens < 0:
         raise ValueError("Los límites del Worker no pueden ser negativos")
@@ -47,7 +52,8 @@ def load_profiles(settings: Settings) -> dict:
         backend = backends.get(backend_name)
         if backend is None:
             raise ValueError(f"Backend desconocido para {name}: {backend_name}")
-        if name in ("generate", "build") and backend.get("type") == "codex_cli":
-            raise ValueError(f"El perfil {name} no admite codex_cli")
+        if name in ("generate", "build") and backend.get("type") == "codex_cli" and not external_allowed(spec, backend):
+            raise ValueError(f"El perfil {name} no admite codex_cli sin allow_external: true "
+                             "(el contenido de los apuntes saldría del equipo)")
         profiles[name] = {**spec, "backend_name": backend_name, "backend_config": backend}
     return profiles

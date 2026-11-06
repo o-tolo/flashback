@@ -1,0 +1,32 @@
+# Perfiles del Worker usando Codex (suscripción de ChatGPT) en lugar del modelo local.
+# Pensado para PROBAR la aplicación sin esperar a la GPU. Los apuntes salen del equipo.
+#
+# Uso: copia este archivo a ~/.config/flashback/worker-profiles.codex.yaml y apunta
+# WORKER_PROFILES_FILE (en ~/.config/flashback/worker.env) a él; o usa deploy/switch-worker-profile.sh.
+#
+# Qué modelo usa cada tarea: cambia `model` y `effort` de cada perfil.
+#   generate -> generar y arreglar preguntas
+#   build    -> constructor de apuntes (inventario, esquema, redacción, diario del curso)
+#   verify   -> verificación de preguntas y apuntes, revisión de reportes
+# effort: minimal | low | medium | high | xhigh  (más esfuerzo = más lento y más cuota)
+backends:
+  codex:
+    type: codex_cli
+    allow_external: true   # obligatorio: confirma que el contenido viaja a un servicio externo
+    timeout_s: 900         # tiempo máximo por llamada
+    context_size: 128000
+    # Ruta absoluta de la CLI si no está en el PATH del servicio systemd (suele estar en ~/.local/bin):
+    # executable: /home/USUARIO/.local/bin/codex
+profiles:
+  generate:
+    backend: codex
+    model: gpt-6.1-terra
+    effort: medium
+  build:
+    backend: codex
+    model: gpt-6.1-terra
+    effort: high
+  verify:
+    backend: codex
+    model: gpt-6.1-terra
+    effort: medium

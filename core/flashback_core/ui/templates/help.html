@@ -1,0 +1,40 @@
+{% extends "base.html" %}{% block title %}Ayuda{% endblock %}{% block content %}
+<div class="page-head"><p class="eyebrow">Ayuda</p><h1>Cómo funciona Flashback</h1><p class="lead">Guía rápida para entender qué es cada cosa. Si es la primera vez, lee «El recorrido» y listo.</p></div>
+
+<section class="card"><h2>El recorrido, de apuntes a estudio</h2>
+<ol>
+<li><strong>Subes tus apuntes</strong> a una <em>asignatura</em> (Asignaturas → tu asignatura → «Subir apunte»). El sistema los trocea en <em>fragmentos</em>.</li>
+<li><strong>Pides preguntas</strong> (Trabajo de la IA → Generar preguntas). Eso no ejecuta nada todavía: añade <em>trabajos</em> a la cola.</li>
+<li><strong>Dejas trabajar a la IA</strong> (Cola de trabajos → «Dejar trabajar a la IA»). El <em>Worker</em> toma los trabajos uno a uno, genera las preguntas y luego otro trabajo las <em>verifica</em>.</li>
+<li><strong>Estudias</strong> en la app del móvil. Solo aparecen las preguntas <em>activas</em> (verificadas).</li>
+<li>Si una pregunta está mal, la <strong>marcas</strong> en la app; aquí se revisa y se corrige o se retira.</li>
+</ol></section>
+
+<section class="card" id="glosario"><h2>Glosario</h2>
+<dl>
+<dt id="worker">Worker</dt><dd>El programa que hace el trabajo pesado con la IA (leer el apunte, escribir preguntas, verificarlas). Se ejecuta en tu ordenador, aparte del panel. Si no está conectado, nada se procesa. El indicador de arriba a la derecha te lo dice.</dd>
+<dt id="compuerta">Compuerta</dt><dd>Un interruptor de seguridad de la cola: mientras está cerrada, el Worker no recibe trabajos aunque haya muchos esperando. Sirve para que la IA no use la tarjeta gráfica sin que tú lo decidas. Se abre en «Cola de trabajos».</dd>
+<dt>Cola / trabajo</dt><dd>Lista de tareas pendientes para la IA. Cada tarea (generar preguntas de un fragmento, verificar un lote…) es un «trabajo».</dd>
+<dt>Fragmento</dt><dd>Un trozo del apunte (normalmente una sección). Las preguntas se generan fragmento a fragmento, y así se sabe de dónde viene cada una.</dd>
+<dt>Estado «pendiente de verificar»</dt><dd>La IA acaba de generar la pregunta pero nadie la ha comprobado. No aparece en el móvil hasta que se verifique.</dd>
+<dt>Verificación</dt><dd>Una segunda pasada (de la IA) que comprueba que la respuesta es correcta, que los distractores son falsos y que se puede responder solo con el apunte. Si falla, se corrige o se retira.</dd>
+<dt>Distractor</dt><dd>Cada una de las opciones incorrectas de una pregunta tipo test.</dd>
+<dt>Lint (revisión del apunte)</dt><dd>Comprobación automática del formato del archivo: títulos, imágenes, secciones muy cortas… «Con errores» no impide usarlo, pero puede dar peores preguntas.</dd>
+<dt>Constructor de apuntes</dt><dd>Herramienta opcional: toma varias fuentes (apuntes sueltos, PDF…) y crea un apunte único y limpio. Usa la IA, también pasa por la cola.</dd>
+<dt>Fuentes</dt><dd>Material original conservado tal cual, antes de convertirlo en apunte. Solo hace falta si usas el Constructor.</dd>
+<dt>Diario de la asignatura</dt><dd>Notas internas que la IA va guardando para no repetir preguntas ni temas. No tienes que editarlo.</dd>
+<dt>Marca</dt><dd>Aviso que haces desde el móvil cuando una pregunta es errónea o confusa.</dd>
+<dt>Perfil de la IA (generate / build / verify)</dt><dd>Qué modelo usa cada tarea. Se configura en el archivo <code>worker-profiles.yaml</code> del Worker; mira Ajustes para ver las rutas.</dd>
+</dl></section>
+
+<section class="card"><h2>Cuando algo no avanza</h2>
+<ul>
+<li><strong>«Worker desconectado»</strong> en la cabecera → arranca el Worker: <code>systemctl --user start flashback-worker</code>.</li>
+<li><strong>«Cola pausada»</strong> → en Cola de trabajos, pulsa «Dejar trabajar a la IA».</li>
+<li><strong>Un trabajo fallido</strong> → en la Cola puedes reintentarlo; el motivo se ve debajo del trabajo.</li>
+<li><strong>Una pregunta se queda «pendiente de verificar»</strong> → hay trabajos de verificación en espera; se ejecutan cuando la cola esté libre.</li>
+</ul></section>
+
+<section class="card"><h2>Acceso y dispositivos</h2>
+<p>El móvil se conecta con un <em>token de dispositivo</em> (Ajustes → Dispositivos). Este panel se abre con el <em>token de administración</em>: no se lo des a quien solo vaya a estudiar. Ojo: el sistema es de <strong>un solo usuario</strong>; todos los dispositivos comparten el mismo progreso de repaso.</p></section>
+{% endblock %}

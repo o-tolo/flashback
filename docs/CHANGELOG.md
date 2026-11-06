@@ -4,6 +4,23 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Post-H8 — Pruebas reales: Codex en todos los perfiles y revisión de usabilidad (2026-11-06)
+
+**Hecho**
+- Worker: `codex_cli` admitido en `generate` y `build` con `allow_external: true`; parámetros `effort` y `executable`; script `deploy/switch-worker-profile.sh` y `worker-profiles.codex.example.yaml`. Pruebas del Worker: 37.
+- Interfaz web rehecha en lenguaje llano: Inicio con avisos y siguiente paso por asignatura, página de Ayuda con glosario, menú «Trabajo de la IA», indicador de estado en la cabecera, cola con acción principal «Dejar trabajar a la IA», informe de lint agrupado con acciones, pregunta en formato de test, CSS legible y responsive.
+- Datos de prueba reiniciados (copia previa hecha): preguntas, trabajos, ejecuciones y diario de generación.
+- Piloto con Codex (`gpt-6.1-terra`, 3 fragmentos): generar → verificar → corregir → re-verificar → 7 preguntas activas en ~1 min.
+
+**Pendiente/límites**
+- Hallazgos del modelo local sin resolver: `length_bias` no detecta que la respuesta sea la más larga; el reintento por frase prohibida (V5) repite el prompt sin feedback; la verificación (prioridad 5) espera a toda la generación manual (10); cada intento inválido se registra dos veces en `generation_runs`.
+- Con Codex el mismo modelo genera y verifica.
+
+**Decisiones tomadas (Propuesto → a confirmar)**
+- `allow_external` como confirmación explícita para sacar contenido de los apuntes del equipo en `generate`/`build`.
+
+**Dependencias nuevas:** ninguna.
+
 ## H8 — Despliegue, operación y copias (2026-11-06)
 
 **Hecho**

@@ -1,0 +1,28 @@
+{% extends "base.html" %}{% block title %}Inicio{% endblock %}{% block content %}
+<div class="page-head"><p class="eyebrow">Inicio</p><h1>Tu sistema de repaso</h1>
+<p class="lead">Aquí preparas el material: subes tus apuntes, la IA genera preguntas tipo test y las verifica. Después estudias esas preguntas desde la app del móvil.</p></div>
+
+{% if status %}
+{% if not status.worker and status.waiting %}<div class="callout error"><p><strong>Hay {{ status.waiting }} trabajos esperando, pero el Worker no está conectado.</strong> El Worker es el programa que hace el trabajo con la IA; hay que arrancarlo en el ordenador (<code>systemctl --user start flashback-worker</code>).</p><a class="btn secondary" href="/ui/help#worker">Qué es el Worker</a></div>
+{% elif not status.worker %}<div class="callout warn"><p><strong>El Worker no está conectado.</strong> No pasa nada si no hay trabajo pendiente; arráncalo cuando quieras generar preguntas (<code>systemctl --user start flashback-worker</code>).</p><a class="btn secondary" href="/ui/help#worker">Qué es el Worker</a></div>
+{% elif not status.gate_open and status.waiting %}<div class="callout warn"><p><strong>La cola está pausada con {{ status.waiting }} trabajos en espera.</strong> La compuerta impide que la IA empiece sola para no ocupar la GPU sin que lo decidas.</p>
+<form action="/ui/queue/gate" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="mode" value="drain"><button class="btn">Dejar trabajar a la IA</button></form></div>{% endif %}
+{% endif %}
+{% for row in rows if row.lint_errors %}<div class="callout warn"><p><strong>{{ row.course.name }}</strong>: {{ row.lint_errors }} apunte(s) con errores de formato. Se pueden usar igualmente, pero revisa qué falla.</p><a class="btn secondary" href="/ui/courses/{{ row.course.slug }}">Ver apuntes</a></div>{% endfor %}
+{% if stale_backups %}<div class="callout warn"><p><strong>No hay copia de seguridad reciente</strong> ({{ stale_backups|join(', ') }}).</p><a class="btn secondary" href="/ui/settings">Hacer copia</a></div>{% endif %}
+
+<h2>Cómo se trabaja</h2>
+<ol class="steps">
+<li><strong>Sube apuntes</strong><span>En una asignatura, sube tus archivos .md o .txt.</span></li>
+<li><strong>Genera preguntas</strong><span>La IA propone preguntas tipo test de cada tema.</span></li>
+<li><strong>Déjala trabajar</strong><span>En «Cola», abre la compuerta. La IA genera y verifica.</span></li>
+<li><strong>Estudia</strong><span>Las preguntas verificadas aparecen en la app del móvil.</span></li>
+</ol>
+
+<div class="section-head"><h2>Tus asignaturas <span class="count">{{ rows|length }}</span></h2><a class="btn" href="/ui/courses">Gestionar asignaturas</a></div>
+{% for row in rows %}<section class="card"><div class="section-head" style="margin-top:0"><div><h3 style="font-size:1.2rem"><a href="/ui/courses/{{ row.course.slug }}">{{ row.course.name }}</a></h3></div></div>
+<div class="mini"><span><strong>{{ row.documents }}</strong> apuntes</span><span><strong>{{ row.active }}</strong> preguntas activas</span>{% if row.pending %}<span><strong>{{ row.pending }}</strong> pendientes de verificar</span>{% endif %}{% if row.flagged %}<span><strong>{{ row.flagged }}</strong> marcadas</span>{% endif %}</div>
+{% if row.total %}<progress value="{{ row.covered }}" max="{{ row.total }}" aria-label="Fragmentos con pregunta"></progress><p class="hint">{{ row.covered }} de {{ row.total }} fragmentos del apunte tienen ya al menos una pregunta activa.</p>{% endif %}
+<div class="next"><p>Siguiente paso: {{ row.step }}</p><a class="btn" href="{{ row.link }}">Ir</a></div></section>
+{% else %}<div class="empty"><p>Todavía no hay asignaturas. Empieza creando una; después subirás sus apuntes.</p><a class="btn" href="/ui/courses">Crear la primera asignatura</a></div>{% endfor %}
+{% endblock %}

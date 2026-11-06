@@ -42,6 +42,11 @@ def test_ui_smoke(client):
     queue = client.get('/ui/queue')
     assert queue.status_code == 200 and 'generate_questions' in queue.text
     assert client.get('/ui/questions').status_code == 200
+    home = client.get('/ui/')
+    assert home.status_code == 200 and 'Demo' in home.text and 'Cómo se trabaja' in home.text
+    assert 'Worker' in home.text and 'Glosario' in client.get('/ui/help').text
+    assert 'Con errores' not in document.text or 'Qué hacer' in document.text
+    assert 'En espera' in client.get('/ui/queue/partial').text or 'Pendiente de hacer' in client.get('/ui/queue/partial').text
 
     response = client.post('/ui/sources/upload', data={'csrf': token, 'course': 'demo', 'role': 'base'}, files={'files': ('fuente.md', b'---\ntitle: Fuente\nlanguage: es\n---\n# Tema\n\nTexto de ejemplo para el apunte.\n', 'text/markdown')}, follow_redirects=False)
     assert response.status_code == 303, response.text

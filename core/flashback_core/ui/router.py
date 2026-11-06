@@ -30,6 +30,7 @@ from ..services.journal import estimate_tokens, journal_text
 from ..services.paths import course_path
 from ..services.quality import coverage_overview, flag_overview, quality_metrics, review_stats, reviewer_backend
 from ..services.stats import overview
+from . import labels
 
 class UIRoute(APIRoute):
     def get_route_handler(self):
@@ -45,6 +46,7 @@ class UIRoute(APIRoute):
 
 router = APIRouter(prefix="/ui", include_in_schema=False, route_class=UIRoute)
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+labels.install(templates.env)
 COOKIE = "flashback_ui"
 LOGIN_COOKIE = "flashback_login"
 
@@ -83,9 +85,26 @@ async def csrf(request: Request):
     return form
 
 
+def system_status(request):
+    """Resumen para la cabecera: ¿hay Worker conectado, está abierta la compuerta, cuánto trabajo hay?"""
+    try:
+        settings = request.app.state.settings
+        with request.app.state.session_factory() as session:
+            state = queue.queue_state(request, session, settings)
+        worker = state["worker"]
+        connected = bool(worker and worker["last_contact_s"] < 3 * settings.queue_heartbeat_interval_s)
+        waiting = sum(state["counts"].get("pending", {}).values())
+        running = sum(state["counts"].get("claimed", {}).values())
+        return {"worker": connected, "gate_open": state["gate"]["open"], "mode": state["control"]["mode"],
+                "waiting": waiting, "running": running}
+    except Exception:  # la cabecera nunca debe romper una pantalla
+        return None
+
+
 def page(request, template, *, status_code=200, **context):
     cookie = request.cookies.get(COOKIE, "")
-    return templates.TemplateResponse(request=request, name=template, context={"csrf": csrf_value(cookie), **context}, status_code=status_code)
+    status = system_status(request) if template != "login.html" and valid_session(request) else None
+    return templates.TemplateResponse(request=request, name=template, context={"csrf": csrf_value(cookie), "status": status, **context}, status_code=status_code)
 
 
 def redirect(path):
@@ -141,8 +160,39 @@ def logout(form=Depends(csrf)):
 
 
 @router.get("/")
-def home():
-    return redirect("/ui/courses")
+def home(request: Request, session: Session = Depends(get_session)):
+    settings = request.app.state.settings
+    metrics = {item["id"]: item for item in overview(session, settings)["courses"]}
+    rows = []
+    for course in session.scalars(select(Course).order_by(Course.name)):
+        docs = session.scalars(select(Document).where(Document.course_id == course.id, Document.deleted_at.is_(None))).all()
+        data = metrics.get(course.id, {})
+        coverage = data.get("coverage", {})
+        total = coverage.get("total_chunks", 0)
+        covered = coverage.get("covered_chunks", 0)
+        active, pending = data.get("active", 0), data.get("pending_verification", 0)
+        if not docs:
+            step, link = "Sube los apuntes de esta asignatura.", f"/ui/courses/{course.slug}"
+        elif not (active or pending):
+            step, link = "Genera las primeras preguntas.", "/ui/generation"
+        elif pending:
+            step, link = f"{pending} preguntas esperan verificación (se hace en la cola).", "/ui/queue"
+        elif total and covered < total:
+            step, link = f"Faltan preguntas en {total - covered} de {total} fragmentos.", "/ui/generation"
+        else:
+            step, link = "Lista para estudiar desde la app del móvil.", f"/ui/courses/{course.slug}"
+        rows.append({"course": course, "documents": len(docs), "active": active, "pending": pending,
+                     "flagged": data.get("flagged", 0), "total": total, "covered": covered, "step": step, "link": link,
+                     "lint_errors": sum(1 for d in docs if d.lint_status == "error")})
+    from ..services.backup import backup_status
+    names = {"db": "base de datos", "questions": "preguntas", "reviews": "historial de repasos"}
+    stale = [names.get(kind, kind) for kind, item in backup_status(session, settings).items() if item.get("stale")]
+    return page(request, "home.html", rows=rows, stale_backups=stale)
+
+
+@router.get("/help")
+def help_page(request: Request):
+    return page(request, "help.html")
 
 
 def percentage(value):
@@ -267,7 +317,15 @@ def document_detail(document_id: int, request: Request, session: Session = Depen
     try:
         document = course_document(session, document_id)
         chunks = [c for c in document.chunks if c.retired_at is None]
-        return page(request, "document.html", document=document, chunks=chunks, estimate_tokens=estimate_tokens)
+        summary = {}
+        for section in (document.lint_report or {}).get("sections", []):
+            for issue in section.get("issues", []):
+                entry = summary.setdefault(issue["id"], {"id": issue["id"], "severity": issue["severity"], "count": 0, "message": issue["message"], "sections": []})
+                entry["count"] += 1
+                if len(entry["sections"]) < 5:
+                    entry["sections"].append((section.get("heading_path") or "Documento").rsplit(" > ", 1)[-1])
+        lint_summary = sorted(summary.values(), key=lambda e: (e["severity"] != "error", e["id"]))
+        return page(request, "document.html", document=document, chunks=chunks, estimate_tokens=estimate_tokens, lint_summary=lint_summary)
     except HTTPException as exc:
         return error(request, exc)
 

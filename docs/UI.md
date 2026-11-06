@@ -4,6 +4,7 @@ La interfaz está en `/ui/`. HTMX funciona sobre una página HTML normal: alguno
 
 El acceso en `/ui/login` requiere un token con rol `admin` de `devices.conf`. Se conserva en una cookie HttpOnly y SameSite=Strict con la duración de `UI_SESSION_HOURS`; `UI_COOKIE_SECURE=true` activa Secure para HTTPS. Cada petición comprueba el rol actual y los formularios llevan protección CSRF. La generación tras ingerir es automática salvo con `GENERATION_REQUIRE_CONFIRMATION=true`; en ese caso se lanza desde Generación. Se cierra la sesión con «Salir».
 
+- `/ui/` (Inicio): panel guiado con avisos (Worker desconectado, cola pausada con trabajos, apuntes con errores de formato, copias atrasadas), los cuatro pasos del flujo y, por asignatura, el siguiente paso recomendado. `/ui/help`: guía y glosario (Worker, compuerta, fragmento, verificación…).
 - `/ui/courses`: asignaturas, alta y acceso al detalle.
 - `/ui/courses/{slug}`: resumen, diario, cambio de nombre y subida de Markdown o texto.
 - `/ui/documents/{id}`: lint, fragmentos, vectorización y reingesta.
@@ -29,3 +30,12 @@ La estructura automática conserva la de una única fuente base y es libre con v
 ## Ajustes y copias
 
 `/ui/settings` muestra configuración efectiva de solo lectura, dispositivos con token enmascarado, versiones y antigüedad de las últimas copias. Una copia inexistente o más antigua que `BACKUP_STALE_WARN_H` muestra un aviso. «Copia ahora» crea una instantánea SQLite y un volcado de preguntas y requiere la sesión administrativa y CSRF. Las copias viven bajo DATA_DIR; la recuperación y sus límites se describen en [BACKUP.md](BACKUP.md).
+
+
+## Convenciones de la interfaz (revisión de usabilidad, 2026-11-06)
+
+- Los estados internos se muestran en español llano (`labels.py`): «En espera/En curso/Hecho/Fallido/Cancelado», «Pendiente de verificar/Activa/…», «Con errores» en lugar de `error`, etc. Los identificadores originales siguen en la API y en el atributo `title` de los elementos.
+- La cabecera muestra en todas las pantallas un indicador del sistema (Worker conectado, compuerta, trabajos en espera) que enlaza a la cola.
+- Navegación: Inicio, Asignaturas, Preguntas, «Trabajo de la IA» (generar, cola, verificación, constructor, fuentes), Estadísticas, Ayuda, Ajustes.
+- Cada pantalla de proceso lleva un texto de qué es y qué hacer, y un bloque plegable de ayuda.
+- El informe de lint del apunte se agrupa por regla con una explicación y una acción sugerida (`LINT_RULES` en `labels.py`).
