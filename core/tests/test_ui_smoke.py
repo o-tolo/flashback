@@ -135,3 +135,25 @@ def test_settings_warns_about_stale_backups(client, session):
     assert response.status_code == 200
     assert "Aviso: copia atrasada" in response.text
     assert "tok-admin" not in response.text
+
+
+def test_recent_jobs_are_ordered_by_completion_not_by_id(client, session):
+    """Un trabajo con id alto que terminó antes no debe tapar a los que terminaron después."""
+    from datetime import timedelta
+
+    from flashback_core.models import Job, utcnow
+
+    login = client.get('/ui/login')
+    client.post('/ui/login', data={'csrf': csrf(login), 'token': 'tok-admin'}, follow_redirects=False)
+    now = utcnow()
+    # Primero se crea (id bajo) y se termina el último; el de id alto terminó hace mucho.
+    late = Job(type='fix_question', profile='generate', priority=5, payload={}, status='done', attempts=1,
+               created_at=now - timedelta(hours=2), updated_at=now)
+    early = Job(type='journal_compact', profile='build', priority=10, payload={}, status='done', attempts=1,
+                created_at=now - timedelta(hours=1), updated_at=now - timedelta(hours=1))
+    session.add_all([late, early])
+    session.commit()
+    assert early.id > late.id
+    text = client.get('/ui/queue/partial').text
+    recent = text.split('Últimos trabajos', 1)[1]
+    assert recent.index('Corregir una pregunta') < recent.index('Resumir diario')

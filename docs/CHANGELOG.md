@@ -10,6 +10,9 @@ ejecución y las dependencias nuevas con su justificación.
 - Worker `codex_cli`: conserva el `stderr` de Codex y lo resume (eventos recibidos y últimas líneas) en el error de los trabajos que agotan el tiempo o fallan; nuevas opciones `transport` (`default`|`http`) y `stream_idle_timeout_s`.
 - Causa de los «cuelgues» observados con 196 trabajos en cola: la generación se desboca (el modelo no cierra la respuesta); ver `docs/LLM.md`. Mitigación en la configuración del usuario: `timeout_s: 75` en `generate`, 180 s en el resto, `transport: http`.
 
+- UI: «Últimos trabajos» ordenaba por número de trabajo y no por hora de fin, así que los resúmenes de diario (ids altos) tapaban todo lo demás; ahora ordena por `updated_at`.
+- Diario: la plantilla `journal.compact` (v2) pide dejar el diario en la mitad de `JOURNAL_MAX_TOKENS`. Antes no pedía ningún tamaño, el resultado quedaba en ~70 % del límite y bastaban 4-5 entradas para repetir la compactación (14 en una hora, con prioridad de generación).
+
 **Pendiente/límites**
 - No se conoce qué texto emite el modelo al desbocarse. Sin `maxLength` en el esquema de salida no hay cota de longitud por campo; se probó descartar cuelgues de red/websocket pero no se ha comprobado si añadir `maxLength` (o `maxItems` ya presente) es admitido por el modo estricto de Codex.
 - Los trabajos `generate_questions` que fallan con `V3: explicación demasiado corta` reintentan sin pasar la causa al modelo (ya listado arriba).

@@ -205,3 +205,12 @@ def test_streaming_cancel_before_response_headers():
         backend.chat([], {"type": "object"}, {}, True, lambda *_: None, cancelled.is_set)
     thread.join()
     assert closed.is_set()
+
+
+def test_journal_compaction_asks_for_half_of_the_limit():
+    from flashback_worker.handlers import journal_compact
+
+    template, messages = journal_compact.prepare({"journal": "x", "entries": [], "max_tokens": 2000})
+    payload = json.loads(messages[1]["content"].split("\n", 1)[1])
+    assert (payload["objetivo_tokens"], payload["objetivo_caracteres"]) == (1000, 4000)
+    assert template.VERSION == 2 and "objetivo_caracteres" in messages[0]["content"]
