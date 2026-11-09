@@ -24,6 +24,8 @@ if args == ["--version"] or args == ["login", "status"]:
     sys.exit(1 if os.environ.get("FAKE_HEALTH_FAIL") == " ".join(args) else 0)
 prompt = sys.stdin.read()
 pathlib.Path(os.environ["FAKE_LOG"]).write_text(json.dumps({"args": args, "cwd": os.getcwd(), "prompt": prompt, "pid": os.getpid(), "schema": json.loads(pathlib.Path(args[args.index("--output-schema") + 1]).read_text())}))
+print(json.dumps({"type": "thread.started"}), flush=True)
+print("websocket abierto", file=sys.stderr, flush=True)
 if os.environ.get("FAKE_SLOW"):
     time.sleep(30)
 pathlib.Path(args[args.index("--output-last-message") + 1]).write_text(os.environ["FAKE_OUTPUT"])
@@ -70,6 +72,14 @@ def test_timeout_is_retryable(fake_codex, monkeypatch):
     pid = json.loads(fake_codex[1].read_text())["pid"]
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+def test_timeout_reports_what_codex_did(fake_codex, monkeypatch):
+    monkeypatch.setenv("FAKE_SLOW", "1")
+    core = FakeCore(job())
+    make_worker(core, CodexCLIBackend("model", timeout_s=0.5, executable=str(fake_codex[0])), "verify").run_once()
+    message = core.failures[0][2]
+    assert "tiempo límite" in message and "thread.started" in message and "websocket abierto" in message
 
 
 def test_cancel_kills_process(fake_codex, monkeypatch):
@@ -139,3 +149,23 @@ def test_executable_can_be_configured(tmp_path):
     config = tmp_path / "profiles.yaml"
     config.write_text("backends:\n  remote:\n    type: codex_cli\n    executable: /opt/codex/bin/codex\nprofiles:\n  verify:\n    backend: remote\n    model: modelo\n")
     assert build_backends(load_profiles(Settings(profiles_file=str(config))))["verify"].executable == "/opt/codex/bin/codex"
+
+
+def test_http_transport_declares_provider_with_short_idle_timeout(fake_codex):
+    executable, log = fake_codex
+    backend = CodexCLIBackend("m", executable=str(executable), transport="http", stream_idle_timeout_s=45)
+    core = FakeCore(job())
+    make_worker(core, backend, "verify").run_once()
+    args = json.loads(log.read_text())["args"]
+    assert 'model_provider="flashback-chatgpt"' in args
+    provider = next(a for a in args if a.startswith("model_providers.flashback-chatgpt="))
+    assert "stream_idle_timeout_ms=45000" in provider and "supports_websockets=false" in provider
+
+
+def test_default_transport_adds_no_provider_and_values_are_validated(fake_codex):
+    executable, log = fake_codex
+    make_worker(FakeCore(job()), CodexCLIBackend("m", executable=str(executable)), "verify").run_once()
+    assert not any("model_provider" in a for a in json.loads(log.read_text())["args"])
+    for bad in ({"transport": "ws"}, {"stream_idle_timeout_s": 0}):
+        with pytest.raises(ValueError):
+            CodexCLIBackend("m", **bad)

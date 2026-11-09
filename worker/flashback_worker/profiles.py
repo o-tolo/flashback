@@ -23,7 +23,10 @@ def build_backends(profiles):
                                            spec.get("timeout_s", config.get("timeout_s", 300)),
                                            spec.get("context_size", config.get("context_size", 128000)),
                                            effort=spec.get("effort", config.get("effort", "")),
-                                           executable=spec.get("executable", config.get("executable", "codex")))
+                                           executable=spec.get("executable", config.get("executable", "codex")),
+                                           transport=spec.get("transport", config.get("transport", "default")),
+                                           stream_idle_timeout_s=spec.get("stream_idle_timeout_s",
+                                                                          config.get("stream_idle_timeout_s", 60)))
         elif config.get("type") == "openai_chat":
             result[name] = OpenAIChatBackend(spec.get("base_url", config.get("base_url", "http://127.0.0.1:8080/v1")),
                                              spec.get("model", config.get("model", "")))

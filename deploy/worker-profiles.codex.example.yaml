@@ -13,13 +13,16 @@ backends:
   codex:
     type: codex_cli
     allow_external: true   # obligatorio: confirma que el contenido viaja a un servicio externo
-    timeout_s: 900         # tiempo máximo por llamada
+    timeout_s: 180         # tiempo máximo por llamada (cada perfil puede fijar el suyo)
+    transport: http        # HTTP/SSE en lugar de websocket: codex registra cada fragmento y se ve el avance
+    stream_idle_timeout_s: 90   # si el modelo calla tanto tiempo, codex reintenta por su cuenta
     context_size: 128000
     # Ruta absoluta de la CLI si no está en el PATH del servicio systemd (suele estar en ~/.local/bin):
     # executable: /home/USUARIO/.local/bin/codex
 profiles:
   generate:
     backend: codex
+    timeout_s: 75          # una generación normal tarda 5-25 s; pasado esto se ha desbocado y se reintenta
     model: gpt-6.1-terra
     effort: medium
   build:

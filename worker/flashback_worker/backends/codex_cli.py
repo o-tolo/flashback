@@ -1,5 +1,6 @@
 """Revisor externo mediante codex exec, sin sesión persistente."""
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -12,9 +13,37 @@ from jsonschema.exceptions import ValidationError
 
 from .base import Cancelled, ChatResult, LLMBackend
 
+log = logging.getLogger(__name__)
+
+
+def _diagnostics(events, errors, limit=12):
+    """Resume qué había hecho codex: tipos de eventos JSON y últimas líneas de su registro."""
+    kinds = []
+    for stream in (events, errors):
+        stream.flush()
+        stream.seek(0)
+    for line in events:
+        try:
+            kinds.append(str(json.loads(line).get("type")))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    tail = [line.decode("utf-8", "replace").strip()[:240] for line in errors.readlines()[-limit:]]
+    tail = [line for line in tail if line]
+    return f"eventos={kinds or 'ninguno'}; registro={' | '.join(tail) or 'vacío'}"
+
 
 class CodexCLIBackend(LLMBackend):
-    def __init__(self, model, timeout_s=300, context_size=128000, executable="codex", effort=""):
+    # Proveedor propio con el mismo inicio de sesión de ChatGPT, pero por HTTP/SSE en lugar de websocket.
+    HTTP_PROVIDER = "flashback-chatgpt"
+    HTTP_BASE_URL = "https://chatgpt.com/backend-api/codex"
+
+    def __init__(self, model, timeout_s=300, context_size=128000, executable="codex", effort="",
+                 transport="default", stream_idle_timeout_s=60):
+        if transport not in ("default", "http"):
+            raise ValueError("transport debe ser default o http")
+        if float(stream_idle_timeout_s) <= 0:
+            raise ValueError("stream_idle_timeout_s debe ser positivo")
+        self.transport, self.stream_idle_timeout_s = transport, float(stream_idle_timeout_s)
         if not model or float(timeout_s) <= 0 or int(context_size) <= 0:
             raise ValueError("codex_cli requiere model, timeout_s y context_size válidos")
         self.model, self.timeout_s, self._context_size = model, float(timeout_s), int(context_size)
@@ -32,6 +61,21 @@ class CodexCLIBackend(LLMBackend):
         except (OSError, subprocess.TimeoutExpired):
             return False
 
+    def _transport_args(self):
+        """Con transport=http, codex habla por SSE y corta las respuestas que se quedan mudas.
+
+        El websocket de ``responses`` puede dejar de recibir tras el primer mensaje sin cerrarse; codex espera
+        entonces su propio límite (varios minutos) antes de reintentar. El proveedor integrado de OpenAI no
+        admite sobrescrituras, así que se declara uno equivalente con un silencio máximo corto.
+        """
+        if self.transport != "http":
+            return []
+        idle_ms = int(self.stream_idle_timeout_s * 1000)
+        provider = (f'{{name="ChatGPT HTTP", base_url="{self.HTTP_BASE_URL}", wire_api="responses", '
+                    f'requires_openai_auth=true, supports_websockets=false, '
+                    f'stream_idle_timeout_ms={idle_ms}, stream_max_retries=2}}')
+        return ["-c", f'model_provider="{self.HTTP_PROVIDER}"', "-c", f"model_providers.{self.HTTP_PROVIDER}={provider}"]
+
     def count_tokens(self, text):
         return None
 
@@ -47,26 +91,33 @@ class CodexCLIBackend(LLMBackend):
             schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
             prompt = "\n\n".join(f"[{message['role']}]\n{message['content']}" for message in messages)
             command = [self.executable, "-a", "never", "exec", "--sandbox", "read-only", "--model", self.model,
+                       *self._transport_args(),
                        *(["-c", f'model_reasoning_effort="{self.effort}"'] if self.effort else []),
                        "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                        "--output-schema", str(schema_path), "--output-last-message", str(output_path), "--json", "-"]
             start = time.monotonic()
-            with tempfile.TemporaryFile(mode="w+b") as prompt_file, tempfile.TemporaryFile(mode="w+b") as events:
+            with tempfile.TemporaryFile(mode="w+b") as prompt_file, tempfile.TemporaryFile(mode="w+b") as events, \
+                    tempfile.TemporaryFile(mode="w+b") as errors:
                 prompt_file.write(prompt.encode("utf-8"))
                 prompt_file.seek(0)
-                process = subprocess.Popen(command, cwd=directory, stdin=prompt_file, stdout=events,
-                                           stderr=subprocess.DEVNULL, start_new_session=True)
+                # El registro de codex se conserva en un temporal para explicar cuelgues y fallos.
+                env = {**os.environ, "RUST_LOG": os.environ.get("CODEX_RUST_LOG", "info")}
+                process = subprocess.Popen(command, cwd=directory, stdin=prompt_file, stdout=events, stderr=errors,
+                                           env=env, start_new_session=True)
                 try:
                     while process.poll() is None:
                         if should_cancel():
                             raise Cancelled()
                         if time.monotonic() - start >= self.timeout_s:
-                            raise TimeoutError("codex exec agotó el tiempo límite")
+                            detail = _diagnostics(events, errors)
+                            log.warning("codex exec sin respuesta tras %.0f s: %s", self.timeout_s, detail)
+                            raise TimeoutError(f"codex exec agotó el tiempo límite ({detail})"[:1500])
                         time.sleep(0.05)
                     if should_cancel():
                         raise Cancelled()
                     if process.returncode != 0:
-                        raise RuntimeError(f"codex exec terminó con código {process.returncode}")
+                        raise RuntimeError(
+                            f"codex exec terminó con código {process.returncode} ({_diagnostics(events, errors)})"[:1500])
                     try:
                         result = output_path.read_text(encoding="utf-8")
                         parsed = json.loads(result)

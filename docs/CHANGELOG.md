@@ -4,6 +4,18 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Post-H8 — Codex: generaciones desbocadas y diagnóstico (2026-11-09)
+
+**Hecho**
+- Worker `codex_cli`: conserva el `stderr` de Codex y lo resume (eventos recibidos y últimas líneas) en el error de los trabajos que agotan el tiempo o fallan; nuevas opciones `transport` (`default`|`http`) y `stream_idle_timeout_s`.
+- Causa de los «cuelgues» observados con 196 trabajos en cola: la generación se desboca (el modelo no cierra la respuesta); ver `docs/LLM.md`. Mitigación en la configuración del usuario: `timeout_s: 75` en `generate`, 180 s en el resto, `transport: http`.
+
+**Pendiente/límites**
+- No se conoce qué texto emite el modelo al desbocarse. Sin `maxLength` en el esquema de salida no hay cota de longitud por campo; se probó descartar cuelgues de red/websocket pero no se ha comprobado si añadir `maxLength` (o `maxItems` ya presente) es admitido por el modo estricto de Codex.
+- Los trabajos `generate_questions` que fallan con `V3: explicación demasiado corta` reintentan sin pasar la causa al modelo (ya listado arriba).
+
+**Dependencias nuevas:** ninguna.
+
 ## Post-H8 — Pruebas reales: Codex en todos los perfiles y revisión de usabilidad (2026-11-06)
 
 **Hecho**
