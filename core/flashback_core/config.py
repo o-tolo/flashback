@@ -141,8 +141,11 @@ class Settings(BaseSettings):
     queue_claim_retry_s: int = Field(default=20, ge=5, le=60)
     ## @brief Guarda el texto completo del prompt en generation_runs cuando el Worker lo envía.
     persist_prompt_text: bool = False
-    ## @brief Tamaño (tokens estimados) del diario de asignatura a partir del cual se lanza journal_compact (D19).
+    ## @brief Tamaño máximo (tokens estimados) del diario de asignatura ya compactado (D19); se pasa al Worker.
     journal_max_tokens: int = Field(default=2000, ge=100)
+    ## @brief journal_compact se lanza al terminar la actividad de la asignatura. Si las entradas sin compactar
+    # superan estos tokens estimados se compacta antes, aunque siga habiendo trabajo (limita el tamaño del trabajo).
+    journal_force_tokens: int = Field(default=12000, ge=100)
     ## @brief Reintentos locales del Worker tras un fallo de esquema (documentado aquí; lo aplica el Worker).
     worker_validation_retries: int = Field(default=1, ge=0, le=5)
 

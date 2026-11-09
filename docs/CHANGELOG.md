@@ -11,7 +11,7 @@ ejecución y las dependencias nuevas con su justificación.
 - Causa de los «cuelgues» observados con 196 trabajos en cola: la generación se desboca (el modelo no cierra la respuesta); ver `docs/LLM.md`. Mitigación en la configuración del usuario: `timeout_s: 75` en `generate`, 180 s en el resto, `transport: http`.
 
 - UI: «Últimos trabajos» ordenaba por número de trabajo y no por hora de fin, así que los resúmenes de diario (ids altos) tapaban todo lo demás; ahora ordena por `updated_at`.
-- Diario: la plantilla `journal.compact` (v2) pide dejar el diario en la mitad de `JOURNAL_MAX_TOKENS`. Antes no pedía ningún tamaño, el resultado quedaba en ~70 % del límite y bastaban 4-5 entradas para repetir la compactación (14 en una hora, con prioridad de generación).
+- Diario: `journal_compact` ya no se lanza al superar un tamaño sino **al terminar la actividad de la asignatura** (su último trabajo pendiente: subir un archivo, generar, verificar y corregir son una tanda). Una compactación nunca encadena otra. Solo si las entradas sin compactar superan `JOURNAL_FORCE_TOKENS` (12000 por defecto) se compacta antes, para acotar el trabajo. `JOURNAL_MAX_TOKENS` pasa a ser el límite del diario ya compactado y la plantilla `journal.compact` (v2) pide la mitad. Antes se lanzaba cada 4-5 entradas (14 veces en una hora), con prioridad de generación.
 
 **Pendiente/límites**
 - No se conoce qué texto emite el modelo al desbocarse. Sin `maxLength` en el esquema de salida no hay cota de longitud por campo; se probó descartar cuelgues de red/websocket pero no se ha comprobado si añadir `maxLength` (o `maxItems` ya presente) es admitido por el modo estricto de Codex.

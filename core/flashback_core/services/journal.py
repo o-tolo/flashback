@@ -2,8 +2,11 @@
 
 Todo resultado trae `journal_entry`; el Core lo guarda, lo entrega en el
 `input` de los trabajos siguientes y lo compacta (trabajo `journal_compact`)
-al superar JOURNAL_MAX_TOKENS. El Worker nunca escribe archivos: el Core
-proyecta `output/scratchpad/course.md`.
+cuando termina la actividad de la asignatura: al acabar su último trabajo
+pendiente (subir un archivo, generar, verificar y corregir son una tanda).
+Solo si el diario sin compactar supera JOURNAL_FORCE_TOKENS se compacta antes.
+JOURNAL_MAX_TOKENS es el límite del diario ya compactado. El Worker nunca
+escribe archivos: el Core proyecta `output/scratchpad/course.md`.
 """
 
 import logging
@@ -65,14 +68,28 @@ def add_entry(session: Session, course_id: int | None, job_id: int, entry: str, 
         return
     session.add(CourseJournalEntry(course_id=course_id, job_id=job_id, entry=entry.strip()))
     session.flush()
-    maybe_enqueue_compaction(session, course_id, settings)
+    maybe_enqueue_compaction(session, course_id, settings, finishing_job_id=job_id)
 
 
-def maybe_enqueue_compaction(session: Session, course_id: int, settings: Settings) -> Job | None:
+def maybe_enqueue_compaction(session: Session, course_id: int, settings: Settings,
+                             finishing_job_id: int | None = None) -> Job | None:
+    """Encola la compactación si la asignatura ya no tiene trabajo en curso.
+
+    `finishing_job_id` es el trabajo cuyo resultado se está guardando: sigue en `claimed`, pero ya no cuenta como
+    actividad. La compactación no encadena otra compactación (su propia entrada irá en la siguiente tanda).
+    """
+    finishing = session.get(Job, finishing_job_id) if finishing_job_id is not None else None
+    if finishing is not None and finishing.type == "journal_compact":
+        return None
     journal = session.get(CourseJournal, course_id)
     entries = pending_entries(session, course_id)
-    size = estimate_tokens(journal.content if journal else "") + sum(estimate_tokens(e.entry) for e in entries)
-    if size <= settings.journal_max_tokens:
+    if not entries:
+        return None
+    size = sum(estimate_tokens(e.entry) for e in entries)
+    busy = session.scalar(select(Job.id).where(
+        Job.course_id == course_id, Job.status.in_(["pending", "claimed"]), Job.type != "journal_compact",
+        Job.id != (finishing_job_id or 0)).limit(1))
+    if busy is not None and size <= settings.journal_force_tokens:
         return None
     existing = session.scalar(select(Job.id).where(
         Job.type == "journal_compact", Job.course_id == course_id,
