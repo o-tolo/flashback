@@ -37,10 +37,10 @@ fun compatibleMath(source: String): String {
     }
     return out.toString().replace(Regex("\\\\(includegraphics|href|url|htmlClass|htmlId|htmlStyle|htmlData)\\b")) { "\\text" }
 }
-@Composable fun Markdown(text: String, modifier: Modifier = Modifier) {
+@Composable fun Markdown(text: String, modifier: Modifier = Modifier, serif: Boolean = false, sizeSp: Float = 17f) {
     val color = MaterialTheme.colorScheme.onSurface.toArgb()
     val context = LocalContext.current
-    val textPx = with(LocalDensity.current) { 17.sp.toPx() }
+    val textPx = with(LocalDensity.current) { sizeSp.sp.toPx() }
     val markwon = remember(context, color, textPx) {
         Markwon.builder(context)
             .usePlugin(MarkwonInlineParserPlugin.create())
@@ -59,7 +59,8 @@ fun compatibleMath(source: String): String {
         TextView(viewContext).apply { setTextIsSelectable(true) }
     }, update = { view ->
         view.setTextColor(color); view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, textPx)
-        val key = Triple(text,color,textPx)
+        view.typeface = androidx.core.content.res.ResourcesCompat.getFont(view.context, if (serif) es.flashback.mobile.R.font.baskervville else es.flashback.mobile.R.font.ibm_plex_sans)
+        val key = listOf(text, color, textPx, serif)
         if (view.tag != key) { runCatching { markwon.setMarkdown(view, compatibleMath(text)) }.onFailure { view.text = text }; view.tag = key }
     })
 }

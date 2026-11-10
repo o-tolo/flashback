@@ -4,6 +4,19 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Post-H8 — Nuevo diseño de la interfaz del Core y de la app (2026-11-10)
+
+**Hecho**
+- Core web: diseño de los prototipos (`flashback-prototipos`): tema oscuro, Baskervville en títulos y cifras, IBM Plex Sans/Mono (fuentes y licencias OFL en `ui/static/fonts`), carril lateral con grupos Espacio / Trabajo de la IA / Sistema, cabecera con migas y estado del Worker, Inicio con portada e indicadores, tarjetas de asignatura. Se conservan los nombres de clase existentes, así que todas las pantallas adoptan el estilo. En móvil el carril se sustituye por un selector.
+- App Android: tema Compose con la misma paleta (variante clara incluida), tipografías como recursos, iconos de los prototipos, barra de navegación inferior, portada con la bombilla rota (vector), icono de la app nuevo, pantallas de Inicio, Repasar, Estudio (opciones A-D), Resultados, Asignaturas, Sincronizar, Ajustes y Conexión. Los textos que usan los tests instrumentados se conservan. El aviso de estado se cierra solo a los 6 s.
+- Verificado en el emulador Pixel 7 (API 35) contra una copia del Core.
+
+**Pendiente/límites**
+- Los prototipos incluyen simulaciones (cola, conexión) que no se han portado; solo se implementó la interfaz.
+- Los tests instrumentados de la app no se han podido ejecutar en este entorno.
+
+**Dependencias nuevas:** ninguna (tres fuentes OFL como recursos).
+
 ## Post-H8 — Eliminar una asignatura con todo su contenido (2026-11-10)
 
 **Hecho**
