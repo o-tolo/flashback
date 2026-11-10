@@ -4,6 +4,18 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Post-H8 — Sin límite diario por defecto y Inicio de la app más claro (2026-11-10)
+
+**Hecho**
+- `NEW_QUESTIONS_PER_DAY` y `DAILY_QUESTION_BUDGET` valen 10000 (máximo admitido) por defecto: no hay cupo diario y una sesión solo se acota por el tamaño que elige el usuario. Los cupos (20 nuevas y 50 respuestas al día) eran un valor por defecto copiado de Anki que no se había pedido; siguen disponibles como ajuste opcional. FSRS no los necesita. El contrato móvil no cambia (mismos campos, otros valores).
+- App: Inicio y Preparar repaso explican qué toca repasar ahora, cuánto se ha respondido hoy y el total del catálogo (total, estrenadas, sin estrenar); los textos de cupo solo aparecen si hay un cupo activo. El botón «Todas dentro del presupuesto» pasa a «Todas las disponibles (hasta 500)».
+
+**Pendiente/límites**
+- `DAILY_REVIEW_GOAL` (20) sigue existiendo como meta para la racha; no limita nada.
+- Los fallos se vuelven a presentar el mismo día por el planificador FSRS; los aciertos vuelven más tarde.
+
+**Dependencias nuevas:** ninguna.
+
 ## Post-H8 — Codex: generaciones desbocadas y diagnóstico (2026-11-09)
 
 **Hecho**

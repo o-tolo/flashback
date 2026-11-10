@@ -657,3 +657,15 @@ def test_online_plan_uses_one_read_snapshot_during_concurrent_commit(client, app
     assert datetime.fromisoformat(initial["questions"][0]["due"]) == NOW - timedelta(days=1)
     after = due(client)
     assert after["questions"] == [] and after["reviews_today"] == 1
+
+
+def test_there_is_no_daily_limit_unless_configured(client, session):
+    """Con la configuración por defecto el único tope de una sesión es el tamaño que pide el usuario."""
+    group(session, 2, 1)
+    owner = course(session, 11, 2)
+    rows = [question(session, owner, number, new=True) for number in range(1, 91)]
+    for number, row in enumerate(rows[:60], start=1):  # ya hay 60 respuestas hoy, más que el antiguo cupo de 50
+        log(session, row, number, NOW - timedelta(hours=1))
+    result = due(client, limit=80)
+    assert len(result["questions"]) == 80  # ni los 20 estrenos ni las 50 respuestas de antes recortan la sesión
+    assert result["new_budget_remaining"] > 20 and result["daily_budget_remaining"] > 50

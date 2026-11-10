@@ -56,6 +56,8 @@ object Planning {
         return selected
     }
 }
+/** Valor de los cupos diarios del Core que equivale a no tener límite (el máximo que admite). */
+const val NO_LIMIT = 10_000L
 /** Cuántas preguntas tiene el catálogo local y cuántas se han estrenado ya (al menos una respuesta). */
 data class CatalogCounts(val total: Int, val started: Int) { val unseen get() = total - started }
 fun catalogCounts(questions: List<Question>): CatalogCounts = CatalogCounts(questions.size, questions.count { !(it.state.state == "new" && it.state.reps == 0L && it.state.last_review == null) })

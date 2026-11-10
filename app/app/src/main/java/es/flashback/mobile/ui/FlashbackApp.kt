@@ -110,8 +110,9 @@ private fun NavHostController.tab(path: String) { navigate(path) { popUpTo("home
                 val catalog = remember(data.records) { data.catalog }
                 Text("Para repasar ahora: ${plan?.items?.size ?: 0} (${plan?.due ?: 0} vencidas + ${plan?.fresh ?: 0} nuevas)")
                 data.meta?.let { meta -> plan?.usage?.let { u ->
-                    Text("Hoy has respondido ${u.reviews} de ${meta.parameters.daily_question_budget} respuestas posibles y estrenado ${u.newQuestions} de ${meta.parameters.new_questions_per_day} preguntas nuevas.")
-                    if (plan?.items?.isEmpty() == true) Text(if (catalog.unseen > 0 && u.newRemaining == 0L) "Has llegado al máximo de preguntas nuevas de hoy; mañana se desbloquean más. Las que falles vuelven a aparecer el mismo día." else "No queda nada pendiente por ahora.")
+                    val limited = meta.parameters.daily_question_budget < NO_LIMIT || meta.parameters.new_questions_per_day < NO_LIMIT
+                    Text(if (limited) "Hoy has respondido ${u.reviews} de ${meta.parameters.daily_question_budget} respuestas posibles y estrenado ${u.newQuestions} de ${meta.parameters.new_questions_per_day} preguntas nuevas." else "Hoy has respondido ${u.reviews} preguntas.")
+                    if (plan?.items?.isEmpty() == true) Text(if (limited && catalog.unseen > 0 && u.newRemaining == 0L) "Has llegado al máximo de preguntas nuevas de hoy; mañana se desbloquean más. Las que falles vuelven a aparecer el mismo día." else "No queda nada pendiente por ahora: las que has acertado vuelven cuando toque.")
                 } }
                 Text("Catálogo: ${catalog.total} preguntas en total · ${catalog.started} ya estrenadas · ${catalog.unseen} sin estrenar.")
                 Button(onClick = { nav.navigate(data.currentSession?.let { "study/${it.id}" } ?: "prepare") }) { Text(if (data.currentSession != null) "Continuar mi sesión" else "Preparar repaso") }
@@ -172,11 +173,12 @@ private fun NavHostController.tab(path: String) { navigate(path) { popUpTo("home
             data.courses.forEach { c -> Check(c.name, c.slug in courses) { courses = if (it) courses + c.slug else courses - c.slug } }
         }
         Field(limit, { limit = it }, "Preguntas (1–500)", number = true)
-        TextButton(onClick = { limit = minOf(500, plan?.usage?.dailyRemaining ?: 500).coerceAtLeast(1).toString() }) { Text("Todas dentro del presupuesto") }
+        TextButton(onClick = { limit = minOf(500, plan?.usage?.dailyRemaining ?: 500).coerceAtLeast(1).toString() }) { Text("Todas las disponibles (hasta 500)") }
         plan?.let {
-            Text("Para repasar ahora: ${it.items.size} (${it.due} vencidas + ${it.fresh} nuevas)\nHoy puedes responder ${it.usage.dailyRemaining} más; preguntas nuevas que aún puedes estrenar hoy: ${it.usage.newRemaining}.")
+            Text("Para repasar ahora: ${it.items.size} (${it.due} vencidas + ${it.fresh} nuevas)")
+            data.meta?.parameters?.takeIf { p -> p.daily_question_budget < NO_LIMIT || p.new_questions_per_day < NO_LIMIT }?.let { _ -> Text("Cupo diario activo: puedes responder ${it.usage.dailyRemaining} más hoy; nuevas que aún puedes estrenar: ${it.usage.newRemaining}.") }
             if (it.invalid > 0) Text("${it.invalid} preguntas inválidas omitidas. Revisa el Core.")
-            if (it.items.isEmpty()) Text(if (it.usage.newRemaining == 0L && data.catalog.unseen > 0) "Hoy ya has estrenado el máximo de preguntas nuevas y no hay repasos vencidos. Mañana habrá más." else "No hay preguntas disponibles según el último estado. Comprueba la sincronización.")
+            if (it.items.isEmpty()) Text(if (it.usage.newRemaining == 0L && data.catalog.unseen > 0) "Hoy ya has estrenado el máximo de preguntas nuevas del cupo diario y no hay repasos vencidos. Mañana habrá más." else "No hay preguntas disponibles según el último estado. Comprueba la sincronización.")
         }
         error?.let { Text(it) }
         Button(enabled = !busy && plan?.items?.isNotEmpty() == true && limit.toIntOrNull() in 1..500, onClick = { vm.start(criteria) { nav.navigate("study/$it") } }) { Text("Empezar repaso") }

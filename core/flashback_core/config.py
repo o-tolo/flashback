@@ -65,16 +65,18 @@ class Settings(BaseSettings):
     # @details Se compara con Job.attempts; claim suma un intento y release lo devuelve.
     job_max_attempts: int = 3
 
-    ## @brief Limita las preguntas estrenadas por día local.
-    # @details Admite de 0 a 10000; cuenta la primera respuesta histórica de cada pregunta.
+    ## @brief Límite opcional de preguntas estrenadas por día local.
+    # @details Por defecto 10000 (el máximo admitido), es decir, sin límite: el único tope de una sesión es el
+    # tamaño que elige el usuario. Bajar este valor y daily_question_budget reproduce los cupos diarios de Anki.
+    # Admite de 0 a 10000; cuenta la primera respuesta histórica de cada pregunta.
     # Descuenta el uso global, incluso al filtrar por cursos o grupos.
     # Cero permite planificar solo repasos de preguntas ya estrenadas.
-    new_questions_per_day: int = Field(default=20, ge=0, le=10000)
-    ## @brief Limita los repasos planificables por día local.
+    new_questions_per_day: int = Field(default=10000, ge=0, le=10000)
+    ## @brief Límite opcional de repasos planificables por día local (10000 = sin límite).
     # @details Admite de 1 a 10000; descuenta los eventos ReviewLog del día, incluidos estrenos y
     # repeticiones.
     # La cuota de preguntas nuevas se aplica además de este presupuesto.
-    daily_question_budget: int = Field(default=50, ge=1, le=10000)
+    daily_question_budget: int = Field(default=10000, ge=1, le=10000)
     ## @brief Fija el número diario de respuestas para medir progreso y racha.
     # @details Admite de 1 a 10000, con independencia del máximo daily_question_budget usado al
     # planificar.

@@ -71,8 +71,8 @@ Todos los instantes de esta API son ISO 8601 con UTC (`Z` o `+00:00`).
     "weights": [0.2121, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912],
     "desired_retention": 0.9,
     "user_timezone": "Europe/Madrid",
-    "new_questions_per_day": 20,
-    "daily_question_budget": 50,
+    "new_questions_per_day": 10000,
+    "daily_question_budget": 10000,
     "daily_review_goal": 20,
     "distractors_shown": 3,
     "selection_version": "weighted-finish-v1",
@@ -211,7 +211,9 @@ Reglas **weighted-finish-v1**:
 
 1. Excluir preguntas no activas, inválidas o sin estado, y due futuro. `new` exige
    estado new, reps=0, last_review=null. Vencidas: las demás con due <= ahora.
-2. Presupuesto `daily_question_budget - reviews_today`. Cada log aceptado consume
+2. **Cupos diarios opcionales**: por defecto valen 10000 (el máximo admitido), es decir, no hay
+   límite y la sesión solo la acota el tamaño que pide el usuario. Si se bajan:
+   presupuesto `daily_question_budget - reviews_today`. Cada log aceptado consume
    una presentación contestada; no se usa tiempo de sesión. Nuevas disponibles:
    `new_questions_per_day - new_answered_today`; cuenta primeras respuestas de cada
    UUID de pregunta por día local, no intentos ni descargas.
