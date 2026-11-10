@@ -4,6 +4,17 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Post-H8 — Eliminar una asignatura con todo su contenido (2026-11-10)
+
+**Hecho**
+- `services/course_purge.py` y botón en la página de cada asignatura: borra documentos, preguntas, repasos, trabajos, ejecuciones, verificaciones y diario. Antes toma una copia de la base; la carpeta se archiva en `archive/courses/` y los repasos se retiran del diario `reviews.jsonl` (se guardan en `reviews-removed.jsonl`), porque `restore` falla al reaplicar repasos de preguntas inexistentes. Los triggers de réplica generan las bajas para el móvil.
+- Se usó para eliminar `computacion-grafica` (1 documento, 208 preguntas, 16 repasos).
+
+**Pendiente/límites**
+- No hay deshacer en pantalla: recuperar una asignatura exige restaurar la copia de la base y devolver la carpeta archivada.
+
+**Dependencias nuevas:** ninguna.
+
 ## Post-H8 — Sin límite diario por defecto y Inicio de la app más claro (2026-11-10)
 
 **Hecho**

@@ -146,6 +146,33 @@ def append_reviews(settings, reviews):
             _record(settings, "reviews", path, exc)
 
 
+## @brief Retira del diario de reviews los repasos de las preguntas indicadas y devuelve las líneas retiradas.
+# @details El diario es de solo añadir; este es el único caso en que se reescribe: al eliminar una asignatura sus
+# preguntas dejan de existir y `restore` fallaría al reaplicar repasos de preguntas inexistentes.
+# @param settings Configuración con DATA_DIR.
+# @param question_ids Conjunto de UUID de preguntas eliminadas.
+# @return Lista de líneas JSON retiradas, para que el llamador las archive.
+def remove_reviews(settings, question_ids):
+    path = _path(settings, "reviews") / "reviews.jsonl"
+    if not question_ids or not path.exists():
+        return []
+    with _lock(settings, "reviews"):
+        kept, removed = [], []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            (removed if json.loads(line)["question_id"] in question_ids else kept).append(line)
+        if removed:
+            tmp = path.with_suffix(".tmp")
+            with tmp.open("w", encoding="utf-8") as output:
+                output.write("".join(line + "\n" for line in kept))
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(tmp, path)
+            _record(settings, "reviews", path)
+        return removed
+
+
 def backup_db(settings, *, progress=None):
     with _lock(settings, "db"):
         directory = _path(settings, "db")

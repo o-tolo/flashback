@@ -12,7 +12,7 @@ def test_ui_smoke(client):
         response = client.get(path, follow_redirects=False)
         assert response.status_code == 303, path
         assert response.headers["location"] == "/ui/login"
-    for path in ("/ui/verification/review-now", "/ui/builds/1/cancel", "/ui/builds/1/retry-step", "/ui/builds/1/outline", "/ui/courses/demo/builds", "/ui/documents/1/improve", "/ui/logout", "/ui/courses", "/ui/courses/demo/update", "/ui/courses/demo/delete", "/ui/courses/demo/upload", "/ui/documents/1/reingest", "/ui/documents/1/generate", "/ui/queue/gate", "/ui/queue/stop", "/ui/jobs/1/retry"):
+    for path in ("/ui/verification/review-now", "/ui/builds/1/cancel", "/ui/builds/1/retry-step", "/ui/builds/1/outline", "/ui/courses/demo/builds", "/ui/documents/1/improve", "/ui/logout", "/ui/courses", "/ui/courses/demo/update", "/ui/courses/demo/delete", "/ui/courses/demo/upload", "/ui/documents/1/reingest", "/ui/documents/1/generate", "/ui/queue/gate", "/ui/queue/stop", "/ui/jobs/1/retry", "/ui/courses/demo/purge"):
         assert client.post(path, follow_redirects=False).status_code == 303
     assert client.get("/", follow_redirects=False).headers["location"] == "/ui/"
     login = client.get('/ui/login')

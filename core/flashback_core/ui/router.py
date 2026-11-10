@@ -20,12 +20,13 @@ from sqlalchemy.orm import Session
 from ..db import begin_write
 from ..deps import get_session
 from ..errors import ApiError
-from ..models import Course, Document, DocumentChunk, GenerationRun, Job, Question, QuestionFlag, Tag, Verification
+from ..models import Course, Document, DocumentChunk, GenerationRun, Job, Question, QuestionFlag, ReviewLog, Tag, Verification
 from ..routers import courses, operations, queue
 from ..security import load_devices, mask_token
 from ..services.generation import generate_more, generation_payload
 from ..services.flag_review import force_flag_batch
 from ..services.ingest import enqueue_generation, ingest_document
+from ..services.course_purge import purge_course
 from ..services.journal import estimate_tokens, journal_text
 from ..services.paths import course_path
 from ..services.quality import coverage_overview, flag_overview, quality_metrics, review_stats, reviewer_backend
@@ -242,7 +243,9 @@ def stats(request: Request, session: Session = Depends(get_session)):
 
 @router.get("/courses")
 def course_list(request: Request, session: Session = Depends(get_session)):
-    return page(request, "courses.html", courses=session.scalars(select(Course).order_by(Course.name)).all())
+    q = request.query_params
+    removed = {"slug": q["deleted"], "questions": q.get("questions", "0"), "documents": q.get("documents", "0")} if q.get("deleted") else None
+    return page(request, "courses.html", courses=session.scalars(select(Course).order_by(Course.name)).all(), removed=removed)
 
 
 @router.post("/courses")
@@ -262,7 +265,10 @@ def course_detail(slug: str, request: Request, session: Session = Depends(get_se
         course = courses._get_course(session, slug)
         metrics = next((x for x in overview(session, request.app.state.settings)["courses"] if x["id"] == course.id), {})
         docs = session.scalars(select(Document).where(Document.course_id == course.id, Document.deleted_at.is_(None))).all()
-        return page(request, "course.html", course=course, metrics=metrics, documents=docs, journal=journal_text(session, course.id))
+        purge_info = {"documents": session.scalar(select(func.count()).select_from(Document).where(Document.course_id == course.id)),
+                      "questions": session.scalar(select(func.count()).select_from(Question).where(Question.course_id == course.id)),
+                      "reviews": session.scalar(select(func.count()).select_from(ReviewLog).join(Question, Question.id == ReviewLog.question_id).where(Question.course_id == course.id))}
+        return page(request, "course.html", course=course, metrics=metrics, documents=docs, journal=journal_text(session, course.id), purge_info=purge_info)
     except (HTTPException, ValueError) as exc:
         return error(request, exc)
 
@@ -285,6 +291,18 @@ def course_delete(slug: str, request: Request, form=Depends(csrf), session: Sess
     try:
         operations.delete_course(slug, session, request.app.state.settings)
         return redirect("/ui/courses")
+    except (HTTPException, ValueError) as exc:
+        session.rollback()
+        return error(request, exc)
+
+
+@router.post("/courses/{slug}/purge")
+def course_purge(slug: str, request: Request, form=Depends(csrf), session: Session = Depends(get_session)):
+    try:
+        if str(form.get("confirm", "")).strip() != slug:
+            raise ValueError(f"Para eliminar la asignatura escribe exactamente su identificador: {slug}")
+        summary = purge_course(session, request.app.state.settings, slug)
+        return redirect(f"/ui/courses?deleted={slug}&questions={summary['questions']}&documents={summary['documents']}")
     except (HTTPException, ValueError) as exc:
         session.rollback()
         return error(request, exc)

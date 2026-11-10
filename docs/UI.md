@@ -7,6 +7,7 @@ El acceso en `/ui/login` requiere un token con rol `admin` de `devices.conf`. Se
 - `/ui/` (Inicio): panel guiado con avisos (Worker desconectado, cola pausada con trabajos, apuntes con errores de formato, copias atrasadas), los cuatro pasos del flujo y, por asignatura, el siguiente paso recomendado. `/ui/help`: guía y glosario (Worker, compuerta, fragmento, verificación…).
 - `/ui/courses`: asignaturas, alta y acceso al detalle.
 - `/ui/courses/{slug}`: resumen, diario, cambio de nombre y subida de Markdown o texto.
+  - «Administrar asignatura» incluye **Eliminar la asignatura y todo su contenido** (`POST /ui/courses/{slug}/purge`): borra documentos, preguntas, repasos, trabajos y diario. Exige escribir el identificador de la asignatura, toma antes una copia de la base (`backups/db/`), archiva la carpeta en `archive/courses/<slug>-<uuid>/` con los repasos retirados del diario (`reviews-removed.jsonl`) y deja bajas de réplica para que el móvil olvide el curso. Para una asignatura vacía sigue existiendo «Eliminar asignatura vacía».
 - `/ui/documents/{id}`: lint, fragmentos, vectorización y reingesta.
 - `/ui/builds`: construcciones de todas las asignaturas, con filtro; `/ui/courses/{slug}/builds/new` prepara una construcción y `/ui/builds/{id}` muestra progreso, edición y aprobación del esquema e informe.
 - `/ui/generation`: generación por documento, sección o fragmento.
