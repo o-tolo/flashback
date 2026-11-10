@@ -22,6 +22,7 @@ backends:
 profiles:
   generate:
     backend: codex
+    concurrency: 3         # trabajos a la vez de este perfil (1 a 16); cada uno es una llamada a Codex
     timeout_s: 75          # una generación normal tarda 5-25 s; pasado esto se ha desbocado y se reintenta
     model: gpt-6.1-terra
     effort: medium
@@ -31,5 +32,6 @@ profiles:
     effort: high
   verify:
     backend: codex
+    concurrency: 3
     model: gpt-6.1-terra
     effort: medium

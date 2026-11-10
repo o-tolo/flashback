@@ -5,11 +5,61 @@
 
 from sqlalchemy import func, select, text
 
-from ..models import Job, Question
+from ..models import DocumentChunk, Job, Question
 from .journal import estimate_tokens
 from .mcq import is_valid_mcq
 from .projection import document_questions
 from .stats import coverage
+
+
+## @brief Enunciados que la IA no debe repetir al generar preguntas de un fragmento.
+# @details Primero las preguntas del propio fragmento y después las más recientes del documento
+# (settings.generation_avoid_recent), contando las activas y las pendientes de verificar: estas últimas son lo que
+# acaban de generar los trabajos anteriores. Si hay vectores, se añaden las más parecidas al fragmento.
+# @param session Sesión del catálogo.
+# @param document Documento al que pertenece el fragmento.
+# @param chunk Fragmento FOCUS para el que se generará.
+# @param settings Límites generation_avoid_recent y generation_avoid_similar.
+# @return Lista de enunciados sin repetir, en orden de relevancia.
+# @note Se calcula al crear el trabajo y se vuelve a calcular al reclamarlo, para ver lo ocurrido entre medias.
+AVOID_STATES = ("active", "pending_verification")
+
+
+def build_avoid(session, document, chunk, settings):
+    questions = [q for q in document_questions(session, document)
+                 if q.status in AVOID_STATES and is_valid_mcq(q.payload, settings)]
+    avoid = [q.payload["statement"] for q in questions if q.chunk_id == chunk.id]
+    recent = []
+    for question in reversed(questions):
+        if len(recent) >= settings.generation_avoid_recent:
+            break
+        recent.append(question.payload["statement"])
+    avoid += recent
+    vector = session.execute(text("SELECT embedding FROM vec_chunks WHERE rowid=:id"), {"id": chunk.id}).scalar()
+    if vector is not None and settings.generation_avoid_similar:
+        ids = session.execute(text("""SELECT q.id FROM questions q JOIN vec_questions v ON v.question_id=q.id
+            WHERE q.course_id=:course AND q.status='active'
+            ORDER BY vec_distance_cosine(v.embedding,:vec),q.id LIMIT :limit"""),
+            {"course": document.course_id, "vec": vector, "limit": settings.generation_avoid_similar}).scalars()
+        for question_id in ids:
+            question = session.get(Question, question_id)
+            if is_valid_mcq(question.payload, settings):
+                avoid.append(question.payload["statement"])
+    return list(dict.fromkeys(avoid))
+
+
+## @brief Sustituye la lista `avoid` de un trabajo de generación por la del momento de reclamarlo.
+# @param session Sesión del catálogo.
+# @param job Trabajo reclamado.
+# @param settings Configuración de generación.
+# @return Copia del payload con `avoid` actualizado; el payload original si el fragmento ya no existe.
+def refresh_avoid(session, job, settings):
+    data = dict(job.payload)
+    chunk = session.get(DocumentChunk, job.chunk_id) if job.chunk_id else None
+    if chunk is None or chunk.retired_at is not None or chunk.document is None:
+        return data
+    data["avoid"] = build_avoid(session, chunk.document, chunk, settings)
+    return data
 
 
 ## @brief Construye FOCUS, BACKGROUND y AVOID desde material y vectores ya almacenados.
@@ -25,26 +75,7 @@ def generation_payload(session, document, chunk, settings):
     # Ordenamos los fragmentos vigentes y localizamos el actual para tomar sus vecinos.
     current = sorted((c for c in document.chunks if c.retired_at is None), key=lambda c: (c.ordinal, c.id))
     position = next(i for i, c in enumerate(current) if c.id == chunk.id)
-    avoid = []
-    # Añadimos a avoid los enunciados recientes para reducir repeticiones al generar.
-    questions = document_questions(session, document)
-    for question in reversed(questions):
-        if question.status == "active" and is_valid_mcq(question.payload, settings):
-            avoid.append(question.payload["statement"])
-            if len(avoid) >= settings.generation_avoid_recent:
-                break
-    if settings.generation_avoid_recent == 0:
-        avoid = []
-    vector = session.execute(text("SELECT embedding FROM vec_chunks WHERE rowid=:id"), {"id": chunk.id}).scalar()
-    if vector is not None and settings.generation_avoid_similar:
-        ids = session.execute(text("""SELECT q.id FROM questions q JOIN vec_questions v ON v.question_id=q.id
-            WHERE q.course_id=:course AND q.status='active'
-            ORDER BY vec_distance_cosine(v.embedding,:vec),q.id LIMIT :limit"""),
-            {"course": document.course_id, "vec": vector, "limit": settings.generation_avoid_similar}).scalars()
-        for question_id in ids:
-            question = session.get(Question, question_id)
-            if is_valid_mcq(question.payload, settings):
-                avoid.append(question.payload["statement"])
+    avoid = build_avoid(session, document, chunk, settings)
     size = settings.generation_neighbor_chars
     tokens = estimate_tokens(chunk.content)
     target = max(1, min(settings.question_max_per_chunk, round(tokens / settings.question_tokens_per_q)))
@@ -56,7 +87,7 @@ def generation_payload(session, document, chunk, settings):
             "part": chunk.part, "parts": chunk.parts, "parent_intro": parent_intro[:settings.generation_parent_intro_chars],
             "background_before": before.content[-size:] if before and before.parent_path == chunk.parent_path and size else "",
             "background_after": after.content[:size] if after and after.parent_path == chunk.parent_path and size else "",
-            "avoid": list(dict.fromkeys(avoid)), "target_count": target}
+            "avoid": avoid, "target_count": target}
 
 
 ## @brief Encola hasta n fragmentos que necesitan más preguntas válidas.

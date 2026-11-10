@@ -176,12 +176,14 @@ def test_default_transport_adds_no_provider_and_values_are_validated(fake_codex)
 
 
 def test_usage_limit_releases_the_job_and_pauses_the_worker(fake_codex, monkeypatch):
-    monkeypatch.setenv("FAKE_ERROR", "You\u2019ve hit your usage limit. Upgrade to Pro or try again at 11:19 PM.")
+    from datetime import datetime, timedelta
+    reset = (datetime.now() + timedelta(minutes=5)).strftime("%I:%M %p")  # la hora de reinicio es relativa al reloj real
+    monkeypatch.setenv("FAKE_ERROR", f"You\u2019ve hit your usage limit. Upgrade to Pro or try again at {reset}.")
     core = FakeCore(job())
     worker = make_worker(core, CodexCLIBackend("model", executable=str(fake_codex[0])), "verify")
     delay = worker.run_once()
     assert core.releases == [7] and not core.failures and not core.results
-    assert 60 <= delay <= 3600
+    assert 60 <= delay <= 400
 
 
 def test_other_codex_errors_report_the_message(fake_codex, monkeypatch):

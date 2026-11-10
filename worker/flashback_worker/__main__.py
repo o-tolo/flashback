@@ -28,21 +28,33 @@ class Worker:
     def __init__(self, settings, profiles, backends, core):
         self.settings, self.profiles, self.backends, self.core = settings, profiles, backends, core
         self.shutdown = threading.Event()
-        self.unavailable_for = 0  # segundos que el backend pide esperar (cuota agotada)
+        self.paused_until = {}  # perfil -> instante (monotonic) hasta el que su backend pide esperar (cuota agotada)
         if isinstance(core, CoreClient):
             core.shutdown = self.shutdown
 
-    def run_once(self):
-        profiles = sorted(set(self.backends) & {profile for kind, profile in JOB_PROFILES.items() if kind in HANDLERS})
-        types = sorted(k for k, v in JOB_PROFILES.items() if v in profiles and k in HANDLERS)
-        if not types:
+    def eligible_profiles(self):
+        return sorted(set(self.backends) & {profile for kind, profile in JOB_PROFILES.items() if kind in HANDLERS})
+
+    def concurrency(self, profile):
+        return int((self.profiles.get(profile) or {}).get("concurrency", 1))
+
+    def pause_left(self, profile):
+        return max(0.0, self.paused_until.get(profile, 0.0) - time.monotonic())
+
+    def run_once(self, profile=None):
+        """Reclama y ejecuta un trabajo; devuelve los segundos a esperar antes del siguiente intento."""
+        candidates = [p for p in self.eligible_profiles() if profile is None or p == profile]
+        if not candidates:
             raise ValueError("No hay perfiles con manejadores")
-        response = self.core.claim(profiles, types, {"json_schema": True})
+        active = [p for p in candidates if self.pause_left(p) <= 0]
+        if not active:  # todos en pausa por cuota: no se reclama nada
+            return max(5, min(self.pause_left(p) for p in candidates))
+        types = sorted(k for k, v in JOB_PROFILES.items() if v in active and k in HANDLERS)
+        response = self.core.claim(active, types, {"json_schema": True})
         job = response.get("job")
         if job:
             self.process(job)
-            delay, self.unavailable_for = self.unavailable_for, 0
-            return delay
+            return self.pause_left(job["profile"])
         return max(5, min(60, response.get("retry_after_s") or 5))
 
     def process(self, job):
@@ -135,7 +147,7 @@ class Worker:
             # Cuota agotada u otro bloqueo temporal: el trabajo vuelve a la cola sin gastar intentos y se espera.
             if not lease_lost.is_set():
                 self.core.release(job_id)
-            self.unavailable_for = exc.retry_after_s
+            self.paused_until[job["profile"]] = max(self.paused_until.get(job["profile"], 0.0), time.monotonic() + exc.retry_after_s)
             logging.warning("backend no disponible, el trabajo %s se devuelve a la cola; espero %s s: %s", job_id, exc.retry_after_s, exc)
             outcome = "en pausa"
         except InputTooLarge as exc:
@@ -160,14 +172,31 @@ class Worker:
         run["duration_ms"] = int((time.monotonic() - start) * 1000)
         self.core.fail(job_id, kind, message, retryable, run)
 
-    def run(self):
+    def _slot(self, profile):
+        """Una plaza: reclama y ejecuta trabajos de su perfil, uno tras otro, hasta que se pare el Worker."""
         while not self.shutdown.is_set():
             try:
-                delay = self.run_once()
+                delay = self.run_once(profile)
             except CoreStopped:
                 break
+            except Exception:
+                logging.exception("fallo en la plaza del perfil %s; se reintenta", profile)
+                delay = 10
             if delay:
                 self.shutdown.wait(delay)
+
+    def run(self):
+        slots = []
+        for profile in self.eligible_profiles():
+            for number in range(self.concurrency(profile)):
+                thread = threading.Thread(target=self._slot, args=(profile,), name=f"{profile}-{number + 1}", daemon=True)
+                thread.start()
+                slots.append(thread)
+            logging.info("perfil %s: %s trabajo(s) a la vez", profile, self.concurrency(profile))
+        while any(thread.is_alive() for thread in slots) and not self.shutdown.wait(1):
+            pass
+        for thread in slots:
+            thread.join(timeout=5)
 
 
 def main():

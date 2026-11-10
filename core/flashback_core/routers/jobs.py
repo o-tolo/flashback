@@ -19,6 +19,7 @@ from ..models import Course, Job, Question, utcnow
 from ..security import require_role
 from ..services import jobs as job_service
 from ..services.embeddings import EmbeddingClient
+from ..services.generation import refresh_avoid
 from ..services.journal import add_entry, journal_text, project_journal
 from ..services.results import (ResultConflictError, ResultValidationError, process_result, validate_output)
 from ..services.runs import record_run
@@ -70,7 +71,7 @@ def _iso(value) -> str | None:
 
 
 def serialize_job(session: Session, job: Job, settings: Settings) -> dict:
-    data = dict(job.payload)
+    data = refresh_avoid(session, job, settings) if job.type == "generate_questions" else dict(job.payload)
     if job.type not in ("journal_compact", "verify_flagged"):
         data["journal"] = journal_text(session, job.course_id)
     return {
@@ -84,7 +85,10 @@ def serialize_job(session: Session, job: Job, settings: Settings) -> dict:
 
 def _touch(request: Request, worker_id: str, **extra) -> None:
     contacts = request.app.state.worker_contacts
-    contacts[worker_id] = {**contacts.get(worker_id, {}), "at": time.time(), **extra}
+    previous = contacts.get(worker_id, {})
+    if "profiles" in extra:  # varios hilos del Worker reclaman cada uno con su perfil: se acumulan
+        extra["profiles"] = sorted(set(previous.get("profiles", [])) | set(extra["profiles"] or []))
+    contacts[worker_id] = {**previous, "at": time.time(), **extra}
 
 
 def _lease_lost(job_id: int) -> ApiError:

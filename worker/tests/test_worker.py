@@ -214,3 +214,100 @@ def test_journal_compaction_asks_for_half_of_the_limit():
     payload = json.loads(messages[1]["content"].split("\n", 1)[1])
     assert (payload["objetivo_tokens"], payload["objetivo_caracteres"]) == (1000, 4000)
     assert template.VERSION == 2 and "objetivo_caracteres" in messages[0]["content"]
+
+
+class MultiCore:
+    """Core de pruebas apto para varios hilos: reparte cada trabajo una sola vez."""
+
+    def __init__(self, jobs):
+        import threading
+        self.jobs, self.lock = list(jobs), threading.Lock()
+        self.results, self.failures, self.releases, self.claims = [], [], [], []
+
+    def claim(self, profiles, types, capabilities):
+        with self.lock:
+            self.claims.append(tuple(profiles))
+            return {"job": self.jobs.pop(0)} if self.jobs else {"job": None, "retry_after_s": 5}
+
+    def heartbeat(self, job_id, progress):
+        return {"cancel_requested": False}
+
+    def release(self, job_id):
+        with self.lock:
+            self.releases.append(job_id)
+
+    def fail(self, *args):
+        with self.lock:
+            self.failures.append(args)
+
+    def result(self, *args):
+        with self.lock:
+            self.results.append(args)
+
+
+def test_concurrency_runs_several_jobs_at_the_same_time():
+    import threading
+    from flashback_worker.backends.base import LLMBackend
+
+    class Barrier(LLMBackend):
+        """Solo responde cuando hay dos llamadas simultáneas: en secuencial la segunda nunca llega y falla."""
+        def __init__(self):
+            self.barrier = threading.Barrier(2, timeout=5)
+
+        def chat(self, messages, schema, params, enable_thinking, on_progress, should_cancel):
+            self.barrier.wait()
+            return ChatResult('{"journal": "x", "journal_entry": "ok"}', "stop")
+
+        def health(self): return True
+        def count_tokens(self, text): return None
+        def context_size(self): return 100000
+
+    jobs = [{**make_job(), "job_id": 1}, {**make_job(), "job_id": 2}]
+    core = MultiCore(jobs)
+    profiles = {"build": {"backend_config": {"type": "openai_chat"}, "model": "fake", "params": {}, "concurrency": 2}}
+    worker = Worker(Settings(worker_id="worker", min_free_tokens=8192), profiles, {"build": Barrier()}, core)
+    thread = threading.Thread(target=worker.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 8
+    while len(core.results) < 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    worker.shutdown.set()
+    thread.join(5)
+    assert sorted(result[0] for result in core.results) == [1, 2] and not core.failures
+
+
+def test_usage_pause_only_affects_the_limited_profile():
+    from flashback_worker.backends.base import BackendUnavailable, LLMBackend
+
+    class Limited(LLMBackend):
+        def chat(self, *args): raise BackendUnavailable("límite", 300)
+        def health(self): return True
+        def count_tokens(self, text): return None
+        def context_size(self): return 100000
+
+    from test_verify_flagged import job as flagged_job
+    core = MultiCore([flagged_job()])
+    profiles = {name: {"backend_config": {"type": "openai_chat"}, "model": "fake", "params": {}} for name in ("build", "verify")}
+    worker = Worker(Settings(worker_id="worker", min_free_tokens=8192), profiles,
+                    {"build": FakeBackend([]), "verify": Limited()}, core)
+    delay = worker.run_once("verify")
+    assert 250 <= delay <= 300 and core.releases == [7]
+    calls = len(core.claims)
+    assert worker.run_once("verify") > 200 and len(core.claims) == calls  # en pausa: no reclama
+    worker.run_once("build")
+    assert core.claims[-1] == ("build",)  # el otro perfil sigue trabajando
+
+
+def test_concurrency_setting_is_validated(tmp_path):
+    import pytest
+    from flashback_worker.config import Settings as WorkerSettings, load_profiles
+
+    def load(value):
+        path = tmp_path / "p.yaml"
+        path.write_text(f"backends:\n  l:\n    type: openai_chat\nprofiles:\n  generate:\n    backend: l\n    concurrency: {value}\n")
+        return load_profiles(WorkerSettings(profiles_file=str(path)))
+
+    assert load(3)["generate"]["concurrency"] == 3
+    for bad in (0, -1, 17, "'dos'"):
+        with pytest.raises(ValueError, match="concurrency"):
+            load(bad)

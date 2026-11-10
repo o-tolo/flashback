@@ -32,6 +32,10 @@ class Settings:
                    min_free_tokens=int(os.getenv("WORKER_MIN_FREE_TOKENS", "8192")))
 
 
+# Trabajos que un perfil puede ejecutar a la vez (un hilo por plaza).
+MAX_CONCURRENCY = 16
+
+
 def external_allowed(spec, backend) -> bool:
     """Los perfiles generate/build solo usan un servicio externo si se declara de forma explícita."""
     return bool(spec.get("allow_external", backend.get("allow_external", False)))
@@ -55,5 +59,8 @@ def load_profiles(settings: Settings) -> dict:
         if name in ("generate", "build") and backend.get("type") == "codex_cli" and not external_allowed(spec, backend):
             raise ValueError(f"El perfil {name} no admite codex_cli sin allow_external: true "
                              "(el contenido de los apuntes saldría del equipo)")
+        concurrency = spec.get("concurrency", 1)
+        if isinstance(concurrency, bool) or not isinstance(concurrency, int) or not 1 <= concurrency <= MAX_CONCURRENCY:
+            raise ValueError(f"El perfil {name} necesita concurrency entero entre 1 y {MAX_CONCURRENCY}")
         profiles[name] = {**spec, "backend_name": backend_name, "backend_config": backend}
     return profiles

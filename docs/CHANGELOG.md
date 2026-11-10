@@ -4,6 +4,19 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Post-H8 — Paralelismo en el Worker y `avoid` al reclamar (2026-11-11)
+
+**Hecho**
+- Worker: `concurrency` por perfil (1-16) con un hilo por plaza; la pausa por cuota agotada es por perfil (`paused_until`) y el bucle de cada plaza registra y reintenta los fallos inesperados en lugar de morir. El Core acumula los perfiles de las reclamaciones de un mismo `worker_id` para que Ajustes muestre todos.
+- Core: `generate_questions` recalcula `avoid` al reclamarse (`refresh_avoid`): preguntas del propio fragmento primero, después las más recientes del documento, activas y pendientes de verificar, y las similares por vector si existen. Lo guardado al crear el trabajo no cambia.
+- Configuración de usuario: `generate` y `verify` con `concurrency: 3`, `build` en 1.
+
+**Pendiente/límites**
+- Sin embeddings activos solo se detectan duplicados idénticos; el servicio de embeddings es externo y no está configurado (ninguna pregunta ni fragmento tiene vector).
+- El paralelismo gasta la cuota de Codex más deprisa; no hay límite de ritmo configurable.
+
+**Dependencias nuevas:** ninguna.
+
 ## Post-H8 — El Worker espera cuando se agota la cuota de Codex (2026-11-10)
 
 **Hecho**
