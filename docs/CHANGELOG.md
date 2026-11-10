@@ -4,6 +4,17 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Post-H8 — El Worker espera cuando se agota la cuota de Codex (2026-11-10)
+
+**Hecho**
+- Con la suscripción de ChatGPT agotada («You've hit your usage limit… try again at 11:19 PM»), `codex exec` terminaba con código 1 y el Worker marcaba como fallido cada trabajo que reclamaba: 329 en pocos minutos. Ahora el backend lee los eventos `error`/`turn.failed` de Codex; si es un límite de uso lanza `BackendUnavailable`, el Worker devuelve el trabajo a la cola sin gastar intentos y espera hasta la hora indicada (o 10 min si no hay hora; máx. 12 h). Los demás errores incluyen el mensaje de Codex en el fallo del trabajo.
+- Los 329 trabajos fallidos por esta causa se reencolaron con el reintento de la cola.
+
+**Pendiente/límites**
+- La espera es del Worker entero (todos los perfiles comparten backend); si solo un perfil estuviera limitado, también esperarían los demás.
+
+**Dependencias nuevas:** ninguna.
+
 ## Post-H8 — Nuevo diseño de la interfaz del Core y de la app (2026-11-10)
 
 **Hecho**

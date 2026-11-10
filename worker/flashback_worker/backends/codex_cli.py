@@ -2,18 +2,50 @@
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import tempfile
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
-from .base import Cancelled, ChatResult, LLMBackend
+from .base import BackendUnavailable, Cancelled, ChatResult, LLMBackend
 
 log = logging.getLogger(__name__)
+
+
+def usage_limit_wait(message, now=None):
+    """Segundos hasta que se restablece la cuota según «try again at 11:19 PM»; 600 si el mensaje no trae hora."""
+    found = re.search(r"(\d{1,2}):(\d{2})\s*([AP]M)", message or "", re.I)
+    if not found:
+        return 600
+    now = now or datetime.now()
+    hour = int(found.group(1)) % 12 + (12 if found.group(3).upper() == "PM" else 0)
+    target = now.replace(hour=hour, minute=int(found.group(2)), second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return int(min(max((target - now).total_seconds() + 30, 60), 12 * 3600))
+
+
+def _error_messages(events):
+    """Mensajes de los eventos `error` y `turn.failed` que codex escribe en su salida JSON."""
+    events.flush()
+    events.seek(0)
+    found = []
+    for line in events:
+        try:
+            event = json.loads(line)
+        except (ValueError, TypeError):
+            continue
+        if event.get("type") == "error" and event.get("message"):
+            found.append(str(event["message"]))
+        elif event.get("type") == "turn.failed" and (event.get("error") or {}).get("message"):
+            found.append(str(event["error"]["message"]))
+    return list(dict.fromkeys(found))
 
 
 def _diagnostics(events, errors, limit=12):
@@ -116,8 +148,12 @@ class CodexCLIBackend(LLMBackend):
                     if should_cancel():
                         raise Cancelled()
                     if process.returncode != 0:
+                        problems = _error_messages(events)
+                        if any("usage limit" in message.lower() for message in problems):
+                            raise BackendUnavailable(problems[0], usage_limit_wait(problems[0]))
                         raise RuntimeError(
-                            f"codex exec terminó con código {process.returncode} ({_diagnostics(events, errors)})"[:1500])
+                            f"codex exec terminó con código {process.returncode}: {'; '.join(problems) or 'sin mensaje'} "
+                            f"({_diagnostics(events, errors)})"[:1500])
                     try:
                         result = output_path.read_text(encoding="utf-8")
                         parsed = json.loads(result)

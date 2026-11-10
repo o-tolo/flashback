@@ -7,7 +7,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from .backends.base import Cancelled
+from .backends.base import BackendUnavailable, Cancelled
 from .budget import InputTooLarge, check_budget
 from .config import Settings, load_profiles
 from .core_client import CoreClient, CoreError, CoreStopped
@@ -28,6 +28,7 @@ class Worker:
     def __init__(self, settings, profiles, backends, core):
         self.settings, self.profiles, self.backends, self.core = settings, profiles, backends, core
         self.shutdown = threading.Event()
+        self.unavailable_for = 0  # segundos que el backend pide esperar (cuota agotada)
         if isinstance(core, CoreClient):
             core.shutdown = self.shutdown
 
@@ -40,7 +41,8 @@ class Worker:
         job = response.get("job")
         if job:
             self.process(job)
-            return 0
+            delay, self.unavailable_for = self.unavailable_for, 0
+            return delay
         return max(5, min(60, response.get("retry_after_s") or 5))
 
     def process(self, job):
@@ -129,6 +131,13 @@ class Worker:
             if not lease_lost.is_set():
                 self.core.release(job_id)
             outcome = "cancelado"
+        except BackendUnavailable as exc:
+            # Cuota agotada u otro bloqueo temporal: el trabajo vuelve a la cola sin gastar intentos y se espera.
+            if not lease_lost.is_set():
+                self.core.release(job_id)
+            self.unavailable_for = exc.retry_after_s
+            logging.warning("backend no disponible, el trabajo %s se devuelve a la cola; espero %s s: %s", job_id, exc.retry_after_s, exc)
+            outcome = "en pausa"
         except InputTooLarge as exc:
             self._fail(job_id, "input_too_large", str(exc), False, run, start)
         except CoreError as exc:

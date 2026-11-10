@@ -24,6 +24,10 @@ if args == ["--version"] or args == ["login", "status"]:
     sys.exit(1 if os.environ.get("FAKE_HEALTH_FAIL") == " ".join(args) else 0)
 prompt = sys.stdin.read()
 pathlib.Path(os.environ["FAKE_LOG"]).write_text(json.dumps({"args": args, "cwd": os.getcwd(), "prompt": prompt, "pid": os.getpid(), "schema": json.loads(pathlib.Path(args[args.index("--output-schema") + 1]).read_text())}))
+if os.environ.get("FAKE_ERROR"):
+    print(json.dumps({"type": "error", "message": os.environ["FAKE_ERROR"]}), flush=True)
+    print(json.dumps({"type": "turn.failed", "error": {"message": os.environ["FAKE_ERROR"]}}), flush=True)
+    sys.exit(1)
 print(json.dumps({"type": "thread.started"}), flush=True)
 print("websocket abierto", file=sys.stderr, flush=True)
 if os.environ.get("FAKE_SLOW"):
@@ -169,3 +173,28 @@ def test_default_transport_adds_no_provider_and_values_are_validated(fake_codex)
     for bad in ({"transport": "ws"}, {"stream_idle_timeout_s": 0}):
         with pytest.raises(ValueError):
             CodexCLIBackend("m", **bad)
+
+
+def test_usage_limit_releases_the_job_and_pauses_the_worker(fake_codex, monkeypatch):
+    monkeypatch.setenv("FAKE_ERROR", "You\u2019ve hit your usage limit. Upgrade to Pro or try again at 11:19 PM.")
+    core = FakeCore(job())
+    worker = make_worker(core, CodexCLIBackend("model", executable=str(fake_codex[0])), "verify")
+    delay = worker.run_once()
+    assert core.releases == [7] and not core.failures and not core.results
+    assert 60 <= delay <= 3600
+
+
+def test_other_codex_errors_report_the_message(fake_codex, monkeypatch):
+    monkeypatch.setenv("FAKE_ERROR", "El modelo no existe")
+    core = FakeCore(job())
+    make_worker(core, CodexCLIBackend("model", executable=str(fake_codex[0])), "verify").run_once()
+    assert not core.releases and core.failures[0][1] == "backend_error" and "El modelo no existe" in core.failures[0][2]
+
+
+def test_usage_limit_wait_is_read_from_the_message():
+    from datetime import datetime
+    from flashback_worker.backends.codex_cli import usage_limit_wait
+    now = datetime(2026, 11, 10, 23, 14, 0)
+    assert usage_limit_wait("try again at 11:19 PM.", now) == 5 * 60 + 30
+    assert usage_limit_wait("try again at 9:05 AM", now) == (9 * 3600 + 5 * 60 + 24 * 3600 - (23 * 3600 + 14 * 60)) + 30
+    assert usage_limit_wait("sin hora", now) == 600
