@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 270" width="400" height="540" role="img" aria-label="Bombilla rota">
+  <title>Bombilla rota</title>
+  <g fill="none" stroke="#d8f778" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Cristal con borde roto en zigzag -->
+    <path d="M76 190 C76 170 35 150 35 100 A65 65 0 0 1 80 38 L96 62 L104 42 L120 74 L132 56 L146 88 L165 100 C165 150 124 170 124 190"/>
+    <!-- Grietas -->
+    <path stroke-width="4" d="M96 62 L86 88 L95 104 L84 126"/>
+    <path stroke-width="4" d="M86 88 L68 96"/>
+    <!-- Filamento roto -->
+    <path d="M88 190 V142 Q94 122 100 142 T108 132"/>
+    <path d="M112 190 V158"/>
+  </g>
+  <!-- Casquillo -->
+  <g fill="#d8f778">
+    <rect x="72" y="192" width="56" height="16" rx="4"/>
+    <rect x="72" y="212" width="56" height="16" rx="4"/>
+    <rect x="78" y="232" width="44" height="14" rx="4"/>
+    <path d="M88 250 H112 L106 262 H94 Z"/>
+  </g>
+  <!-- Fragmentos de cristal -->
+  <g fill="#d8f778">
+    <path d="M138 18 L154 28 L140 36 Z"/>
+    <path d="M168 46 L184 54 L166 64 Z"/>
+    <path d="M176 128 L190 140 L174 146 Z"/>
+    <path d="M150 196 L160 210 L146 212 Z"/>
+    <path d="M118 8 L126 18 L116 20 Z"/>
+  </g>
+</svg>

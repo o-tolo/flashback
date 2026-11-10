@@ -1,6 +1,16 @@
 {% extends "base.html" %}{% block title %}Inicio{% endblock %}{% block content %}
-<div class="page-head"><p class="eyebrow">Inicio</p><h1>Tu sistema de repaso</h1>
-<p class="lead">Aquí preparas el material: subes tus apuntes, la IA genera preguntas tipo test y las verifica. Después estudias esas preguntas desde la app del móvil.</p></div>
+{% from "_icons.html" import icon %}
+<section class="hero core-hero"><div class="hero-copy"><p class="eyebrow">Espacio de estudio / Core</p><h1>De apuntes a repaso.</h1>
+<p class="lead">Subes tus apuntes, la IA genera preguntas tipo test y las verifica, y después estudias desde la app del móvil.</p>
+<div class="actions"><a class="btn" href="/ui/courses">Subir apuntes {{ icon('arrow') }}</a><a class="btn secondary" href="/ui/queue">Ver cola</a></div></div>
+<div class="hero-art" aria-hidden="true"><i class="orbit orbit-outer"></i><i class="orbit orbit-middle"></i><i class="orbit orbit-inner"></i><i class="art-spark one">+</i><i class="art-spark two">+</i><i class="art-spark three">+</i><i class="art-spark four">+</i><img src="/ui/static/img/bombilla-rota-lima.svg" alt=""></div>
+<span class="figure-label">Fig. 01 / Flashback</span></section>
+<div class="metrics">
+<div><div class="metric-head"><span class="eyebrow">Asignaturas</span>{{ icon('book') }}</div><strong>{{ '%02d'|format(rows|length) }}</strong><span>En el catálogo</span></div>
+<div><div class="metric-head"><span class="eyebrow">Preguntas activas</span>{{ icon('layers') }}</div><strong>{{ rows|sum(attribute='active') }}</strong><span>Disponibles para el móvil</span></div>
+<div class="{{ 'warn' if status and status.waiting }}"><div class="metric-head"><span class="eyebrow">Trabajos en espera</span>{{ icon('queue') }}</div><strong>{{ status.waiting if status else 0 }}</strong><span>En la cola de la IA</span></div>
+<div class="{{ 'warn' if rows|sum(attribute='flagged') }}"><div class="metric-head"><span class="eyebrow">Marcas pendientes</span>{{ icon('flag') }}</div><strong>{{ rows|sum(attribute='flagged') }}</strong><span>Señaladas desde el móvil</span></div>
+</div>
 
 {% if status %}
 {% if not status.worker and status.waiting %}<div class="callout error"><p><strong>Hay {{ status.waiting }} trabajos esperando, pero el Worker no está conectado.</strong> El Worker es el programa que hace el trabajo con la IA; hay que arrancarlo en el ordenador (<code>systemctl --user start flashback-worker</code>).</p><a class="btn secondary" href="/ui/help#worker">Qué es el Worker</a></div>
@@ -19,10 +29,11 @@
 <li><strong>Estudia</strong><span>Las preguntas verificadas aparecen en la app del móvil.</span></li>
 </ol>
 
-<div class="section-head"><h2>Tus asignaturas <span class="count">{{ rows|length }}</span></h2><a class="btn" href="/ui/courses">Gestionar asignaturas</a></div>
-{% for row in rows %}<section class="card"><div class="section-head" style="margin-top:0"><div><h3 style="font-size:1.2rem"><a href="/ui/courses/{{ row.course.slug }}">{{ row.course.name }}</a></h3></div></div>
-<div class="mini"><span><strong>{{ row.documents }}</strong> apuntes</span><span><strong>{{ row.active }}</strong> preguntas activas</span>{% if row.pending %}<span><strong>{{ row.pending }}</strong> pendientes de verificar</span>{% endif %}{% if row.flagged %}<span><strong>{{ row.flagged }}</strong> marcadas</span>{% endif %}</div>
-{% if row.total %}<progress value="{{ row.covered }}" max="{{ row.total }}" aria-label="Fragmentos con pregunta"></progress><p class="hint">{{ row.covered }} de {{ row.total }} fragmentos del apunte tienen ya al menos una pregunta activa.</p>{% endif %}
-<div class="next"><p>Siguiente paso: {{ row.step }}</p><a class="btn" href="{{ row.link }}">Ir</a></div></section>
-{% else %}<div class="empty"><p>Todavía no hay asignaturas. Empieza creando una; después subirás sus apuntes.</p><a class="btn" href="/ui/courses">Crear la primera asignatura</a></div>{% endfor %}
+<div class="section-head"><div><h2>Tus asignaturas <span class="count">{{ rows|length }}</span></h2><p class="hint">Cada tarjeta muestra el estado de la asignatura y el siguiente paso recomendado.</p></div><a class="btn secondary" href="/ui/courses">Gestionar asignaturas</a></div>
+<div class="cards">{% for row in rows %}<a class="card course-card" href="{{ row.link }}"><div class="course-top"><span class="course-code">{{ row.course.name[:2]|upper }}</span><span class="eyebrow">{{ '%02d'|format(row.documents) }} apunte{{ '' if row.documents == 1 else 's' }}</span></div>
+<h3>{{ row.course.name }}</h3>
+<div class="mini"><span><strong>{{ row.active }}</strong> activas</span>{% if row.pending %}<span><strong>{{ row.pending }}</strong> por verificar</span>{% endif %}{% if row.flagged %}<span><strong>{{ row.flagged }}</strong> marcadas</span>{% endif %}</div>
+{% if row.total %}<progress value="{{ row.covered }}" max="{{ row.total }}" aria-label="Fragmentos con pregunta"></progress><p class="hint">{{ row.covered }} de {{ row.total }} fragmentos con pregunta activa.</p>{% endif %}
+<p class="step">{{ row.step }}</p><span class="more">Abrir →</span></a>
+{% else %}<div class="empty"><p>Todavía no hay asignaturas. Empieza creando una; después subirás sus apuntes.</p><a class="btn" href="/ui/courses">Crear la primera asignatura</a></div>{% endfor %}</div>
 {% endblock %}

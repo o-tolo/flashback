@@ -20,6 +20,7 @@
   }
   document.addEventListener('DOMContentLoaded', () => {
     renderMath(document); inspectQueue();
+    document.querySelectorAll('select[data-nav]').forEach(select => select.addEventListener('change', () => { window.location.href = select.value; }));
     const button = document.querySelector('#notifications');
     if (button) button.addEventListener('click', async () => {
       const status = document.querySelector('#notification-status');

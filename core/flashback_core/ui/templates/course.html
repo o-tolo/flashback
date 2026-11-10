@@ -1,11 +1,11 @@
 {% extends "base.html" %}{% block title %}{{ course.name }}{% endblock %}{% block content %}
-<a class="back" href="/ui/courses">← Asignaturas</a>
-<div class="page-head"><h1>{{ course.name }}</h1><p class="lead">{{ course.description or 'Sin descripción.' }}</p></div>
+{% from "_icons.html" import icon %}
+<div class="page-head"><p class="eyebrow"><a href="/ui/courses">Asignaturas</a> / {{ course.slug }}</p><h1>{{ course.name }}</h1><p class="lead">{{ course.description or 'Sin descripción.' }}</p></div>
 <div class="metrics">
-<div><strong>{{ documents|length }}</strong><span>Apuntes subidos</span></div>
-<div><strong>{{ metrics.get('active', 0) }}</strong><span>Preguntas activas (ya se pueden estudiar)</span></div>
-<div class="{{ 'warn' if metrics.get('pending_verification', 0) }}"><strong>{{ metrics.get('pending_verification', 0) }}</strong><span>Pendientes de verificar</span></div>
-<div><strong>{{ metrics.get('due', 0) }}</strong><span>Toca repasar hoy</span></div></div>
+<div><div class="metric-head"><span class="eyebrow">Apuntes</span>{{ icon('file') }}</div><strong>{{ '%02d'|format(documents|length) }}</strong><span>Subidos a esta asignatura</span></div>
+<div><div class="metric-head"><span class="eyebrow">Preguntas activas</span>{{ icon('layers') }}</div><strong>{{ metrics.get('active', 0) }}</strong><span>Ya se pueden estudiar</span></div>
+<div class="{{ 'warn' if metrics.get('pending_verification', 0) }}"><div class="metric-head"><span class="eyebrow">Por verificar</span>{{ icon('shield') }}</div><strong>{{ metrics.get('pending_verification', 0) }}</strong><span>Recién generadas</span></div>
+<div><div class="metric-head"><span class="eyebrow">Toca repasar</span>{{ icon('clock') }}</div><strong>{{ metrics.get('due', 0) }}</strong><span>Vencidas hoy</span></div></div>
 <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:26px"><a class="btn" href="/ui/generation" style="margin:0">Generar preguntas</a><a class="btn secondary" href="/ui/questions?course={{ course.slug }}" style="margin:0">Ver sus preguntas</a><a class="btn secondary" href="/ui/stats#course-{{ course.slug }}" style="margin:0">Cobertura</a></div>
 <div class="layout"><section>
 <h2>Apuntes <span class="count">{{ documents|length }}</span></h2>

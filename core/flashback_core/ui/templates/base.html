@@ -1,25 +1,29 @@
-<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{% block title %}Flashback{% endblock %} · Flashback</title><link rel="stylesheet" href="/ui/static/app.css"><link rel="stylesheet" href="/ui/static/katex/katex.min.css"><script defer src="/ui/static/htmx.min.js"></script><script defer src="/ui/static/katex/katex.min.js"></script><script defer src="/ui/static/katex/auto-render.min.js"></script><script defer src="/ui/static/app.js"></script></head>
+{% from "_icons.html" import icon %}
 {% set path = request.url.path %}
-{% set ai_current = path.startswith(('/ui/generation', '/ui/queue', '/ui/verification', '/ui/builds', '/ui/sources')) %}
-<body><header class="top"><div class="shell top-inner"><a class="brand" href="/ui/">Flashback <span>Core</span></a>
-{% if path != '/ui/login' %}<nav aria-label="Navegación principal">
-<a class="nav-link {{ 'current' if path == '/ui/' }}" href="/ui/">Inicio</a>
-<a class="nav-link {{ 'current' if path.startswith('/ui/courses') or path.startswith('/ui/documents') }}" href="/ui/courses">Asignaturas</a>
-<a class="nav-link {{ 'current' if path.startswith('/ui/questions') }}" href="/ui/questions">Preguntas</a>
-<details class="menu {{ 'current' if ai_current }}"><summary>Trabajo de la IA</summary><div class="menu-panel">
-<a href="/ui/generation"><strong>Generar preguntas</strong><small>Pide a la IA preguntas a partir de tus apuntes.</small></a>
-<a href="/ui/queue"><strong>Cola de trabajos</strong><small>Qué está haciendo la IA ahora y cuándo se le deja trabajar.</small></a>
-<a href="/ui/verification"><strong>Verificación y calidad</strong><small>Preguntas que has marcado y calidad por modelo.</small></a>
-<a href="/ui/builds"><strong>Constructor de apuntes</strong><small>Crea un apunte limpio a partir de varias fuentes.</small></a>
-<a href="/ui/sources"><strong>Fuentes originales</strong><small>Material de origen (md, txt, pdf) para el constructor.</small></a>
-</div></details>
-<a class="nav-link {{ 'current' if path.startswith('/ui/stats') }}" href="/ui/stats">Estadísticas</a>
-<a class="nav-link {{ 'current' if path == '/ui/help' }}" href="/ui/help">Ayuda</a>
-</nav>
-<div class="top-tools">
+{% set nav = [
+  ('Espacio', [('/ui/', 'Inicio', 'home', none), ('/ui/courses', 'Asignaturas', 'book', ('/ui/courses', '/ui/documents')),
+               ('/ui/questions', 'Preguntas', 'layers', ('/ui/questions',)), ('/ui/stats', 'Estadísticas', 'chart', ('/ui/stats',))]),
+  ('Trabajo de la IA', [('/ui/sources', 'Fuentes', 'file', ('/ui/sources',)), ('/ui/builds', 'Constructor', 'spark', ('/ui/builds',)),
+               ('/ui/generation', 'Generación', 'bolt', ('/ui/generation',)), ('/ui/queue', 'Cola de trabajos', 'queue', ('/ui/queue',)),
+               ('/ui/verification', 'Verificación', 'shield', ('/ui/verification',))]),
+  ('Sistema', [('/ui/settings', 'Ajustes', 'settings', ('/ui/settings',)), ('/ui/help', 'Ayuda', 'help', ('/ui/help',))])] %}
+{% set ns = namespace(current='Inicio') %}
+{% for group, items in nav %}{% for href, label, glyph, prefixes in items %}{% if (prefixes is none and path == href) or (prefixes is not none and path.startswith(prefixes)) %}{% set ns.current = label %}{% endif %}{% endfor %}{% endfor %}
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#0b201f"><title>{% block title %}Flashback{% endblock %} · Flashback</title><link rel="icon" href="/ui/static/img/bombilla-rota-lima.svg" type="image/svg+xml"><link rel="stylesheet" href="/ui/static/app.css"><link rel="stylesheet" href="/ui/static/katex/katex.min.css"><script defer src="/ui/static/htmx.min.js"></script><script defer src="/ui/static/katex/katex.min.js"></script><script defer src="/ui/static/katex/auto-render.min.js"></script><script defer src="/ui/static/app.js"></script></head>
+{% macro brand(label='Core / Web') %}<span class="brand"><span class="brand-icon"><img src="/ui/static/img/bombilla-rota-lima.svg" alt="" width="24" height="32"></span><span><strong>Flashback</strong><small>{{ label }}</small></span></span>{% endmacro %}
+{% set bare = path == '/ui/login' %}
+<body>{% if not bare %}<div class="core-shell">
+<aside class="core-rail"><a href="/ui/" aria-label="Flashback · inicio">{{ brand() }}</a>
+<nav aria-label="Navegación principal">{% for group, items in nav %}<div class="nav-group"><p class="eyebrow">{{ group }}</p>{% for href, label, glyph, prefixes in items %}<a href="{{ href }}"{% if label == ns.current %} aria-current="page"{% endif %}>{{ icon(glyph) }}<span>{{ label }}</span></a>{% endfor %}</div>{% endfor %}</nav>
+<div class="account"><span class="monogram">A</span><span><strong>Administración</strong><small>Sesión iniciada</small></span><form action="/ui/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="link" type="submit">Salir</button></form></div></aside>
+<div class="core-main"><header class="core-header">
+<div class="breadcrumb"><span>Core</span>{{ icon('chevron') }}<strong>{{ ns.current }}</strong></div>
+<div class="compact-nav"><select aria-label="Ir a otra sección" data-nav>{% for group, items in nav %}<optgroup label="{{ group }}">{% for href, label, glyph, prefixes in items %}<option value="{{ href }}"{% if label == ns.current %} selected{% endif %}>{{ label }}</option>{% endfor %}</optgroup>{% endfor %}</select></div>
 {% if status %}{% if not status.worker %}{% set sc = 'error' if status.waiting else 'warn' %}{% set st = 'Worker desconectado' %}{% elif not status.gate_open and status.waiting %}{% set sc = 'warn' %}{% set st = 'Cola pausada' %}{% elif status.running %}{% set sc = 'ok' %}{% set st = 'La IA está trabajando' %}{% else %}{% set sc = 'ok' %}{% set st = 'Todo en orden' %}{% endif %}
-<a class="status {{ sc }}" href="/ui/queue" title="Worker {{ 'conectado' if status.worker else 'desconectado' }} · compuerta {{ 'abierta' if status.gate_open else 'cerrada' }} · {{ status.waiting }} en espera · {{ status.running }} en curso"><i></i><span>{{ st }}{% if status.waiting %} · <span class="long">{{ status.waiting }} en espera</span>{% endif %}</span></a>{% endif %}
-<a class="nav-link {{ 'current' if path.startswith('/ui/settings') }}" href="/ui/settings">Ajustes</a>
-<form action="/ui/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="link" type="submit">Salir</button></form></div>{% endif %}
-</div></header><main class="shell">{% if message %}<div class="alert" role="alert">{{ message }}</div>{% endif %}{% block content %}{% endblock %}</main><footer class="shell"><span>Flashback Core · panel de administración</span><span><a href="/ui/help">¿Cómo funciona esto?</a></span></footer></body></html>
+<a class="status {{ sc }}" href="/ui/queue" title="Worker {{ 'conectado' if status.worker else 'desconectado' }} · compuerta {{ 'abierta' if status.gate_open else 'cerrada' }} · {{ status.waiting }} en espera · {{ status.running }} en curso"><i></i><span>{{ st }}{% if status.waiting %} · {{ status.waiting }} en espera{% endif %}</span></a>{% endif %}
+</header>
+<main class="core-content">{% else %}<div class="core-shell bare"><main class="core-main"><div class="core-content">{% endif %}
+{% if message %}<div class="alert" role="alert">{{ message }}</div>{% endif %}{% block content %}{% endblock %}
+{% if not bare %}</main>
+<footer class="core-footer"><span>Flashback Core · panel de administración</span><span><a href="/ui/help">¿Cómo funciona esto?</a></span></footer></div></div>{% else %}</div></main></div>{% endif %}</body></html>
