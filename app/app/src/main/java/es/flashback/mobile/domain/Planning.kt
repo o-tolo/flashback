@@ -56,6 +56,9 @@ object Planning {
         return selected
     }
 }
+/** Cuántas preguntas tiene el catálogo local y cuántas se han estrenado ya (al menos una respuesta). */
+data class CatalogCounts(val total: Int, val started: Int) { val unseen get() = total - started }
+fun catalogCounts(questions: List<Question>): CatalogCounts = CatalogCounts(questions.size, questions.count { !(it.state.state == "new" && it.state.reps == 0L && it.state.last_review == null) })
 object Mcq {
     fun normalize(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
         .replace("ß", "ss").replace("ς", "σ").replace(Regex("\\p{Cf}"), "")

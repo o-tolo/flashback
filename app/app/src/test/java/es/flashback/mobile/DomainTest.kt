@@ -102,4 +102,10 @@ class DomainTest {
         assertEquals("`\$x\$`", compatibleMath("`\$x\$`"))
         assertFalse(compatibleMath("\$\\includegraphics{https://invalid/a}\$").contains("\\includegraphics"))
     }
+    @Test fun catalogCountsSeparateStartedFromUnseen() {
+        fun question(id: String, state: String, reps: Long, last: String?) = Question(id, 1, "mcq", "active", QuestionText("p", "r", listOf("a", "b", "c"), "e"), QuestionState(0.0, 5.0, null, state, reps, 0, last))
+        val counts = catalogCounts(listOf(question("1", "new", 0, null), question("2", "new", 0, null), question("3", "review", 1, "2026-11-10T08:00:00Z"), question("4", "learning", 1, "2026-11-10T08:00:00Z")))
+        assertEquals(CatalogCounts(4, 2), counts)
+        assertEquals(2, counts.unseen)
+    }
 }

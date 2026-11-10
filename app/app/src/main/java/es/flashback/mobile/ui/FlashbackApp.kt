@@ -107,8 +107,13 @@ private fun NavHostController.tab(path: String) { navigate(path) { popUpTo("home
         } else {
             Panel {
                 Text("Repaso diario", style = MaterialTheme.typography.titleLarge)
-                Text("${plan?.items?.size ?: 0} disponibles · ${plan?.due ?: 0} vencidas · ${plan?.fresh ?: 0} nuevas")
-                Text("Cupo restante: ${plan?.usage?.dailyRemaining ?: "—"} · ${if (plan?.usage?.provisional == true) "provisional" else "último snapshot"}")
+                val catalog = remember(data.records) { data.catalog }
+                Text("Para repasar ahora: ${plan?.items?.size ?: 0} (${plan?.due ?: 0} vencidas + ${plan?.fresh ?: 0} nuevas)")
+                data.meta?.let { meta -> plan?.usage?.let { u ->
+                    Text("Hoy has respondido ${u.reviews} de ${meta.parameters.daily_question_budget} respuestas posibles y estrenado ${u.newQuestions} de ${meta.parameters.new_questions_per_day} preguntas nuevas.")
+                    if (plan?.items?.isEmpty() == true) Text(if (catalog.unseen > 0 && u.newRemaining == 0L) "Has llegado al máximo de preguntas nuevas de hoy; mañana se desbloquean más. Las que falles vuelven a aparecer el mismo día." else "No queda nada pendiente por ahora.")
+                } }
+                Text("Catálogo: ${catalog.total} preguntas en total · ${catalog.started} ya estrenadas · ${catalog.unseen} sin estrenar.")
                 Button(onClick = { nav.navigate(data.currentSession?.let { "study/${it.id}" } ?: "prepare") }) { Text(if (data.currentSession != null) "Continuar mi sesión" else "Preparar repaso") }
                 Text("La selección usa el estado guardado en el dispositivo; el Core lo confirma al sincronizar.")
             }
@@ -169,9 +174,9 @@ private fun NavHostController.tab(path: String) { navigate(path) { popUpTo("home
         Field(limit, { limit = it }, "Preguntas (1–500)", number = true)
         TextButton(onClick = { limit = minOf(500, plan?.usage?.dailyRemaining ?: 500).coerceAtLeast(1).toString() }) { Text("Todas dentro del presupuesto") }
         plan?.let {
-            Text("${it.items.size} disponibles · ${it.due} vencidas · ${it.fresh} nuevas\nCupo ${if (it.usage.provisional) "provisional" else "del snapshot confirmado"}: ${it.usage.dailyRemaining}; nuevas: ${it.usage.newRemaining}")
+            Text("Para repasar ahora: ${it.items.size} (${it.due} vencidas + ${it.fresh} nuevas)\nHoy puedes responder ${it.usage.dailyRemaining} más; preguntas nuevas que aún puedes estrenar hoy: ${it.usage.newRemaining}.")
             if (it.invalid > 0) Text("${it.invalid} preguntas inválidas omitidas. Revisa el Core.")
-            if (it.items.isEmpty()) Text("No hay preguntas disponibles según el último estado. Comprueba la sincronización.")
+            if (it.items.isEmpty()) Text(if (it.usage.newRemaining == 0L && data.catalog.unseen > 0) "Hoy ya has estrenado el máximo de preguntas nuevas y no hay repasos vencidos. Mañana habrá más." else "No hay preguntas disponibles según el último estado. Comprueba la sincronización.")
         }
         error?.let { Text(it) }
         Button(enabled = !busy && plan?.items?.isNotEmpty() == true && limit.toIntOrNull() in 1..500, onClick = { vm.start(criteria) { nav.navigate("study/$it") } }) { Text("Empezar repaso") }

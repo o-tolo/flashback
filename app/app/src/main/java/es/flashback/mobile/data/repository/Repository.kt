@@ -17,6 +17,7 @@ import java.util.UUID
 data class Dashboard(val settings: Settings = Settings(), val meta: ReplicaMeta? = null, val bootstrap: Bootstrap? = null, val records: List<ReplicaRow> = emptyList(), val sessions: List<ReviewSession> = emptyList(), val outbox: List<OutboxRow> = emptyList(), val history: List<ArchiveRow> = emptyList(), val overview: Overview? = null, val streak: Streak? = null) {
     val courses get() = records.filter { it.entity == "course" && !it.deleted }.map { decode<Course>(it.json!!) }.sortedBy { it.id }
     val groups get() = records.filter { it.entity == "review_group" && !it.deleted }.map { decode<Group>(it.json!!) }.sortedBy { it.id }
+    val catalog: CatalogCounts get() = catalogCounts(records.filter { it.entity == "question" && !it.deleted }.map { decode<Question>(it.json!!) })
     val localStreak: Long get() {
         val m = meta ?: return 0
         return localStreak(m, outbox, history, streak, Instant.now())
