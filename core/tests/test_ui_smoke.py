@@ -157,3 +157,23 @@ def test_recent_jobs_are_ordered_by_completion_not_by_id(client, session):
     text = client.get('/ui/queue/partial').text
     recent = text.split('Últimos trabajos', 1)[1]
     assert recent.index('Corregir una pregunta') < recent.index('Resumir diario')
+
+
+def test_upload_does_not_generate_when_confirmation_is_required(client, app, session):
+    from sqlalchemy import select
+
+    from flashback_core.models import Job
+
+    app.state.ui_options.generation_require_confirmation = True
+    login = client.get('/ui/login')
+    client.post('/ui/login', data={'csrf': csrf(login), 'token': 'tok-admin'}, follow_redirects=False)
+    token = csrf(client.get('/ui/courses'))
+    client.post('/ui/courses', data={'csrf': token, 'slug': 'demo', 'name': 'Demo', 'description': ''}, follow_redirects=False)
+    notes = b'---\ntitle: Apunte\nlanguage: es\n---\n# Tema\n\nTexto de ejemplo para el apunte, lo bastante largo para formar un fragmento propio y generar preguntas.\n'
+    response = client.post('/ui/courses/demo/upload', data={'csrf': token}, files={'file': ('notas.md', notes, 'text/markdown')}, follow_redirects=False)
+    assert response.status_code == 303
+    document_id = response.headers['location'].rsplit('/', 1)[-1]
+    assert session.scalars(select(Job).where(Job.type == 'generate_questions')).all() == []
+    client.post(f'/ui/documents/{document_id}/generate', data={'csrf': token}, follow_redirects=False)
+    session.expire_all()
+    assert session.scalars(select(Job).where(Job.type == 'generate_questions')).all() != []
