@@ -12,7 +12,7 @@ HEADER = "---\ntitle: Ejemplo\nlanguage: es\n---\n"
 @pytest.mark.parametrize("rule, markdown, severity", [
     ("L01", "# Título\n\nTexto.", "error"),
     ("L02", HEADER + "# Título\n\n### Salto\n\nTexto.", "error"),
-    ("L03", HEADER + "# Título\n\n" + "a" * 4500, "error"),
+    ("L03", HEADER + "# Título\n\n" + "a" * 4500, "warn"),
     ("L04", HEADER + "# Título\n\nBreve.", "warn"),
     ("L05", HEADER + "# Título\n", "error"),
     ("L06", HEADER + "# Título\n\nComo vimos antes.", "warn"),
@@ -53,3 +53,16 @@ def test_math_delimiters_ignore_code_and_balanced_formulas(settings):
     source = HEADER + "# Matemáticas\n\n" + "Las fórmulas $x$ y $$y$$ son válidas. " * 25 + "\n\n```\n$ sin pareja en código\n```"
     issues = [issue["id"] for section in lint_markdown(source, settings)["sections"] for issue in section["issues"]]
     assert "L12" not in issues
+
+
+def test_a_long_section_is_only_a_warning_because_it_is_split_automatically(settings):
+    from flashback_core.services.chunker import chunk_markdown, estimate_tokens
+
+    paragraphs = "\n\n".join("El algoritmo procesa datos y produce resultados verificables. " * 12 for _ in range(12))
+    text = HEADER + "# Algoritmos\n\n" + paragraphs
+    assert estimate_tokens(paragraphs) > 1.5 * settings.chunk_max_tokens
+    result = lint_markdown(text, settings)
+    assert result["lint_status"] == "warn"
+    assert any(i["id"] == "L03" and i["severity"] == "warn" for s in result["sections"] for i in s["issues"])
+    chunks = chunk_markdown(text, settings)
+    assert len(chunks) > 1 and all(estimate_tokens(c.content) <= settings.chunk_max_tokens for c in chunks)

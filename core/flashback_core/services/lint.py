@@ -36,8 +36,8 @@ def lint_markdown(text, settings):
             previous_level = section.level
         tokens = estimate_tokens(section.content)
         if not section.has_children and section.content.strip() and tokens > settings.chunk_max_tokens:
-            severity = "error" if tokens > 1.5 * settings.chunk_max_tokens else "warn"
-            add(i, "L03", severity, "La hoja supera el tamaño máximo.")
+            # Solo un aviso: la ingesta parte sola las hojas largas en varios fragmentos (ver pack_sections).
+            add(i, "L03", "warn", "La hoja supera el tamaño máximo y se trocea en varios fragmentos.")
         if section.level and not section.has_children and not section.content.strip():
             add(i, "L05", "error", "El encabezado no tiene cuerpo ni hijos.")
         lower = section.content.casefold()

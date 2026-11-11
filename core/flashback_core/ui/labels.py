@@ -8,8 +8,9 @@ LINT_STATUS = {"ok": "Correcto", "warn": "Con avisos", "error": "Con errores"}
 LINT_HELP = {
     "ok": "No se han detectado problemas en el apunte.",
     "warn": "Hay detalles menores (por ejemplo, secciones muy cortas). Puedes generar preguntas igualmente.",
-    "error": "Se han detectado problemas de formato. Puedes generar preguntas igualmente (te pedirá confirmar), "
-             "pero lo recomendable es corregir el archivo y volver a subirlo, o usar «Mejorar con IA».",
+    "error": "Se han detectado problemas de formato que pueden afectar a las preguntas (por ejemplo, imágenes que la IA no puede leer "
+             "o una cabecera que falta). Puedes generar preguntas igualmente, pero conviene corregir el archivo y volver a subirlo, "
+             "o usar «Mejorar con IA».",
 }
 SEVERITY = {"error": "Error", "warn": "Aviso", "info": "Nota"}
 
@@ -17,7 +18,8 @@ SEVERITY = {"error": "Error", "warn": "Aviso", "info": "Nota"}
 LINT_RULES = {
     "L01": ("Falta la cabecera del archivo (título e idioma).", "Añade al inicio del .md un bloque YAML con title e idioma."),
     "L02": ("Los encabezados saltan de nivel (por ejemplo de # a ###).", "Revisa la jerarquía de títulos."),
-    "L03": ("Hay secciones demasiado largas para procesarlas de una vez.", "Divídelas con subtítulos."),
+    "L03": ("Sección larga: se trocea sola en varios fragmentos y se procesa con normalidad.",
+            "No hace falta hacer nada. Si la divides con subtítulos, cada fragmento tendrá un tema más coherente."),
     "L04": ("Hay secciones muy cortas que no llegan al tamaño mínimo para generar preguntas.", "Normalmente no hace falta hacer nada: se agrupan solas."),
     "L05": ("Hay títulos sin contenido debajo.", "Añade contenido o elimina el título."),
     "L06": ("Hay referencias a archivos o enlaces relativos que aquí no se pueden seguir.", "Sustitúyelos por texto."),
