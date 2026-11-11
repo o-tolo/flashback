@@ -1,6 +1,8 @@
 """Valida los resultados del Worker y aplica sus efectos transaccionales."""
 
-from ..models import DocumentChunk, NoteBuild, Question, Verification
+from sqlalchemy import update
+
+from ..models import DocumentChunk, NoteBuild, Question, QuestionFlag, Verification
 from .dedup import check_duplicate
 from .questions import create_reviewable_question
 from .schemas import output_schema, schema_errors
@@ -139,6 +141,8 @@ def process_improve_explanation(session, job, output, settings):
         raise ResultConflictError("la pregunta ya no está vigente")
     question.payload = {**question.payload, "explanation": output["explanation"].strip()}
     question.payload_version += 1
+    session.execute(update(QuestionFlag).where(QuestionFlag.question_id == question.id, QuestionFlag.kind == "explanation",
+                                               QuestionFlag.status == "pending").values(status="accepted"))
     from .projection import project_document_questions
     from .questions import question_document
     document = question_document(session, question)

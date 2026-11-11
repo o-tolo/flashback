@@ -211,7 +211,7 @@ def verification(request: Request, session: Session = Depends(get_session)):
             select(QuestionFlag, Question, resolved_at.c.resolved_at)
             .join(Question, Question.id == QuestionFlag.question_id)
             .outerjoin(resolved_at, resolved_at.c.target_id == QuestionFlag.id)
-            .where(QuestionFlag.status == status)
+            .where(QuestionFlag.status == status, QuestionFlag.kind == "wrong")
             .order_by(func.coalesce(resolved_at.c.resolved_at, QuestionFlag.flagged_at).desc(), QuestionFlag.id.desc())
             .limit(20)
         ).all()

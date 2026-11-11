@@ -5,6 +5,7 @@ marca tras un rechazo del revisor la retira directamente; las demás se agrupan 
 """
 
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
@@ -26,6 +27,7 @@ class FlagItem(BaseModel):
     id: str
     question_id: str
     flagged_at: datetime
+    kind: Literal["wrong", "explanation"] = "wrong"
 
     @field_validator("id", "question_id")
     @classmethod
@@ -58,9 +60,16 @@ def post_flag(body: FlagItem, request: Request, session: Session = Depends(get_s
     if question is None:
         session.rollback()
         return FlagOutcome(id=body.id, status="unknown_question")
-    flag = QuestionFlag(id=body.id, question_id=question.id, flagged_at=when,
+    flag = QuestionFlag(id=body.id, question_id=question.id, flagged_at=when, kind=body.kind,
                         device_id=getattr(request.state, "device_role", ""), status="pending")
     session.add(flag)
+    if body.kind == "explanation":
+        # Pide una explicación mejor: la pregunta sigue activa y no pasa por el revisor de marcas erróneas.
+        from ..services.explanations import IMPROVABLE, enqueue_explanation_improvement
+        if question.status in IMPROVABLE:
+            enqueue_explanation_improvement(session, question, settings, settings.priority_manual)
+        session.commit()
+        return FlagOutcome(id=body.id, status="recorded", question_status=question.status)
     if question.status == "flagged":
         prior = session.scalar(select(QuestionFlag).where(QuestionFlag.question_id == question.id,
             QuestionFlag.status == "accepted", QuestionFlag.batch_job_id.is_not(None)).order_by(QuestionFlag.flagged_at.desc()))

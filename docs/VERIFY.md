@@ -36,3 +36,8 @@ En `flashback_core.services.quality`:
 - `review_stats(session, settings, days=30) -> dict`: repasos diarios en la zona del usuario, proporción de aciertos, media de recuperabilidad FSRS disponible para preguntas activas y hasta 20 preguntas con al menos tres repasos ordenadas por tasa de fallos. Las tasas de repaso usan la ventana indicada; la recuperabilidad es una instantánea actual.
 
 Los endpoints JSON administrativos correspondientes son `GET /admin/quality`, `GET /admin/flags`, `GET /admin/stats/coverage` y `GET /admin/stats/reviews?days=30`.
+
+## Marcas con tipo (`kind`)
+
+`POST /flags` acepta `kind` (opcional, por defecto `wrong`): `wrong` (pregunta o respuesta errónea: oculta la pregunta y entra en los lotes `verify_flagged`) o `explanation` («Mejorar la explicación»: la pregunta sigue activa, no pasa por el revisor y se encola un trabajo `improve_explanation` de prioridad manual, sin duplicar si ya hay uno pendiente). Cuando el resultado se aplica, la marca pasa a `accepted`. Un valor distinto devuelve 422. El campo es aditivo: una app que no lo envía se comporta como antes. Los recuentos y las tasas de calidad solo cuentan marcas `wrong`.
+

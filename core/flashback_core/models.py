@@ -827,4 +827,6 @@ class QuestionFlag(Base):
     device_id: Mapped[str] = mapped_column(String, default="")
     flagged_at: Mapped[datetime] = mapped_column(DateTime)
     status: Mapped[str] = mapped_column(String, default="pending")
+    ## wrong: pregunta o respuesta errónea (la oculta y pasa por el revisor); explanation: pide mejorar la explicación.
+    kind: Mapped[str] = mapped_column(String, default="wrong", server_default="wrong")
     batch_job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)

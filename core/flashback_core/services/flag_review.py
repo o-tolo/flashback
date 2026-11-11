@@ -34,7 +34,7 @@ def force_flag_batch(session, settings):
     """Agrupa las marcas elegibles; el llamador controla la transacción."""
     session.flush()
     flags = list(session.scalars(select(QuestionFlag).where(
-        QuestionFlag.status == "pending", QuestionFlag.batch_job_id.is_(None)
+        QuestionFlag.status == "pending", QuestionFlag.batch_job_id.is_(None), QuestionFlag.kind == "wrong"
     ).order_by(QuestionFlag.flagged_at, QuestionFlag.id)))
     open_questions = set(session.scalars(select(QuestionFlag.question_id).join(
         Job, Job.id == QuestionFlag.batch_job_id).where(
@@ -73,7 +73,7 @@ def force_flag_batch(session, settings):
 def maybe_flag_batch(session, settings):
     session.flush()
     count = len(list(session.scalars(select(QuestionFlag.id).where(
-        QuestionFlag.status == "pending", QuestionFlag.batch_job_id.is_(None)))))
+        QuestionFlag.status == "pending", QuestionFlag.batch_job_id.is_(None), QuestionFlag.kind == "wrong"))))
     return force_flag_batch(session, settings) if count >= settings.flag_batch_size else None
 
 
@@ -91,7 +91,7 @@ def process_flag_review(session, job, output, settings, embedder, run):
             outcomes["ignored"].append(item["id"])
             continue
         flags = list(session.scalars(select(QuestionFlag).where(
-            QuestionFlag.question_id == question.id, QuestionFlag.status == "pending",
+            QuestionFlag.question_id == question.id, QuestionFlag.status == "pending", QuestionFlag.kind == "wrong",
             (QuestionFlag.batch_job_id == job.id) | QuestionFlag.batch_job_id.is_(None))))
         if not any(f.batch_job_id == job.id for f in flags):
             logger.warning("Veredicto de marca ya aplicado para %s", item["id"])

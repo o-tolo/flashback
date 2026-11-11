@@ -29,7 +29,7 @@ def quality_metrics(session):
             row["runs"] += 1
             row["invalid_runs"] += run.outcome == "invalid"
     questions = {q.id: q for q in session.scalars(select(Question))}
-    flags = {f.id: f for f in session.scalars(select(QuestionFlag))}
+    flags = {f.id: f for f in session.scalars(select(QuestionFlag).where(QuestionFlag.kind == "wrong"))}
     for flag in flags.values():
         q = questions.get(flag.question_id)
         if q and q.run_id in runs:
@@ -65,7 +65,7 @@ def quality_metrics(session):
 
 
 def flag_overview(session, settings):
-    flags = list(session.scalars(select(QuestionFlag)))
+    flags = list(session.scalars(select(QuestionFlag).where(QuestionFlag.kind == "wrong")))
     categories = {}
     by_flag = {f.id: f.question_id for f in flags}
     for v in session.scalars(select(Verification).where(Verification.category.is_not(None)).order_by(Verification.created_at, Verification.id)):
