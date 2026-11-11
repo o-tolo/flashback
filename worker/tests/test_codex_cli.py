@@ -28,6 +28,20 @@ if os.environ.get("FAKE_ERROR"):
     print(json.dumps({"type": "error", "message": os.environ["FAKE_ERROR"]}), flush=True)
     print(json.dumps({"type": "turn.failed", "error": {"message": os.environ["FAKE_ERROR"]}}), flush=True)
     sys.exit(1)
+if os.environ.get("FAKE_RUNAWAY"):
+    flag = os.environ.get("FAKE_RUNAWAY_FLAG")
+    if not (flag and pathlib.Path(flag).exists()):
+        if flag:
+            pathlib.Path(flag).write_text("x")
+        def sse(text):
+            sys.stderr.write("2026-11-11T15:14:50Z TRACE codex_api::sse::responses: SSE event: "
+                             + json.dumps({"type": "response.output_text.delta", "delta": text}) + "\\n")
+            sys.stderr.flush()
+        sse('{"statement":"x","distractors":["a"')
+        for _ in range(500):
+            sse("  \\t")
+            time.sleep(0.01)
+        time.sleep(30)
 print(json.dumps({"type": "thread.started"}), flush=True)
 print("websocket abierto", file=sys.stderr, flush=True)
 if os.environ.get("FAKE_SLOW"):
@@ -200,3 +214,48 @@ def test_usage_limit_wait_is_read_from_the_message():
     assert usage_limit_wait("try again at 11:19 PM.", now) == 5 * 60 + 30
     assert usage_limit_wait("try again at 9:05 AM", now) == (9 * 3600 + 5 * 60 + 24 * 3600 - (23 * 3600 + 14 * 60)) + 30
     assert usage_limit_wait("sin hora", now) == 600
+
+
+def timed(function):
+    start = time.monotonic()
+    function()
+    return time.monotonic() - start
+
+
+def test_runaway_whitespace_is_aborted_early_and_retried_in_place(fake_codex, monkeypatch, tmp_path):
+    monkeypatch.setenv("FAKE_RUNAWAY", "1")
+    monkeypatch.setenv("FAKE_RUNAWAY_FLAG", str(tmp_path / "ya-desbocado"))
+    backend = CodexCLIBackend("m", executable=str(fake_codex[0]), transport="http", timeout_s=20,
+                              runaway_whitespace=30, runaway_retries=1)
+    core = FakeCore(job())
+    elapsed = timed(lambda: make_worker(core, backend, "verify").run_once())
+    assert len(core.results) == 1 and not core.failures
+    assert elapsed < 10  # sin la guarda, el primer intento dormiría 30 s
+
+
+def test_persistent_runaway_fails_with_a_readable_message(fake_codex, monkeypatch):
+    monkeypatch.setenv("FAKE_RUNAWAY", "1")
+    backend = CodexCLIBackend("m", executable=str(fake_codex[0]), transport="http", timeout_s=20,
+                              runaway_whitespace=30, runaway_retries=1)
+    core = FakeCore(job())
+    elapsed = timed(lambda: make_worker(core, backend, "verify").run_once())
+    assert not core.results and core.failures[0][1] == "backend_error" and core.failures[0][3] is True
+    assert "desbocada" in core.failures[0][2] and "espacios" in core.failures[0][2]
+    assert elapsed < 12
+
+
+def test_stream_watch_counts_blank_runs_across_events_and_ignores_other_lines():
+    from flashback_worker.backends.codex_cli import StreamWatch
+
+    def line(text):
+        return ("x TRACE codex_api::sse::responses: SSE event: " + json.dumps({"type": "response.output_text.delta", "delta": text}) + "\n").encode()
+
+    watch = StreamWatch(whitespace_limit=10)
+    watch.feed(b"2026 INFO otra cosa sin SSE\n" + line('{"a":"b"') + line("   \n\t") + line("  "))
+    assert watch.deltas == 3 and watch.blank_run == 7 and watch.verdict() is None
+    watch.feed(line("     ")[:30])  # línea a medias: no se procesa todavía
+    assert watch.deltas == 3
+    watch.feed(line("     ")[30:])
+    assert watch.blank_run == 12 and "12 espacios" in watch.verdict()
+    watch.feed(line("x"))
+    assert watch.blank_run == 0 and watch.verdict() is None and watch.summary().startswith("5 fragmentos")

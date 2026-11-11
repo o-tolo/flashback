@@ -16,6 +16,8 @@ backends:
     timeout_s: 180         # tiempo máximo por llamada (cada perfil puede fijar el suyo)
     transport: http        # HTTP/SSE en lugar de websocket: codex registra cada fragmento y se ve el avance
     stream_idle_timeout_s: 90   # si el modelo calla tanto tiempo, codex reintenta por su cuenta
+    runaway_whitespace: 200     # blancos seguidos que delatan una salida desbocada (0 = sin guarda; requiere transport: http)
+    runaway_retries: 2          # repeticiones dentro del mismo trabajo tras abortar una salida desbocada
     context_size: 128000
     # Ruta absoluta de la CLI si no está en el PATH del servicio systemd (suele estar en ~/.local/bin):
     # executable: /home/USUARIO/.local/bin/codex
@@ -23,7 +25,7 @@ profiles:
   generate:
     backend: codex
     concurrency: 3         # trabajos a la vez de este perfil (1 a 16); cada uno es una llamada a Codex
-    timeout_s: 75          # una generación normal tarda 5-25 s; pasado esto se ha desbocado y se reintenta
+    timeout_s: 40          # una generación normal tarda 5-25 s; la guarda de blancos corta antes las desbocadas
     model: gpt-6.1-terra
     effort: medium
   build:

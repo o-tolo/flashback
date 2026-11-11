@@ -48,8 +48,57 @@ def _error_messages(events):
     return list(dict.fromkeys(found))
 
 
-def _diagnostics(events, errors, limit=12):
-    """Resume qué había hecho codex: tipos de eventos JSON y últimas líneas de su registro."""
+class RunawayOutput(RuntimeError):
+    """El modelo no cierra la respuesta: escribe espacios sin fin dentro del JSON."""
+
+
+class StreamWatch:
+    """Vigila el texto que codex va emitiendo, leído del registro SSE (`transport: http`, nivel trace).
+
+    Con salida estructurada el modelo a veces escribe bien el JSON y luego emite espacios y tabuladores sin
+    parar en lugar de la coma siguiente (observado en ~15 % de las generaciones): el esquema no puede prohibir
+    el espacio en blanco entre elementos. Una salida normal no tiene tantos blancos seguidos.
+    """
+
+    MARKER = "SSE event: "
+
+    def __init__(self, whitespace_limit=200):
+        self.limit = whitespace_limit
+        self.deltas = 0
+        self.blank_run = 0
+        self.tail = ""
+        self._partial = b""
+
+    def feed(self, data):
+        self._partial += data
+        *lines, self._partial = self._partial.split(b"\n")
+        for raw in lines:
+            line = raw.decode("utf-8", "replace")
+            if self.MARKER not in line:
+                continue
+            try:
+                event = json.loads(line.split(self.MARKER, 1)[1])
+            except ValueError:
+                continue
+            if event.get("type") != "response.output_text.delta":
+                continue
+            text = str(event.get("delta") or "")
+            self.deltas += 1
+            for char in text:
+                self.blank_run = self.blank_run + 1 if char.isspace() else 0
+            self.tail = (self.tail + text)[-80:]
+
+    def verdict(self):
+        if self.limit and self.blank_run >= self.limit:
+            return f"{self.blank_run} espacios en blanco seguidos"
+        return None
+
+    def summary(self):
+        return f"{self.deltas} fragmentos; última salida: {self.tail!r}"
+
+
+def _diagnostics(events, errors, limit=12, watch=None):
+    """Resume qué había hecho codex: tipos de eventos JSON, última salida y últimas líneas de su registro."""
     kinds = []
     for stream in (events, errors):
         stream.flush()
@@ -59,9 +108,11 @@ def _diagnostics(events, errors, limit=12):
             kinds.append(str(json.loads(line).get("type")))
         except (ValueError, TypeError, AttributeError):
             continue
-    tail = [line.decode("utf-8", "replace").strip()[:240] for line in errors.readlines()[-limit:]]
+    lines = [line for line in errors.readlines() if StreamWatch.MARKER not in line.decode("utf-8", "replace")]
+    tail = [line.decode("utf-8", "replace").strip()[:240] for line in lines[-limit:]]
     tail = [line for line in tail if line]
-    return f"eventos={kinds or 'ninguno'}; registro={' | '.join(tail) or 'vacío'}"
+    return (f"eventos={kinds or 'ninguno'}; {watch.summary() + '; ' if watch is not None else ''}"
+            f"registro={' | '.join(tail) or 'vacío'}")
 
 
 class CodexCLIBackend(LLMBackend):
@@ -70,7 +121,10 @@ class CodexCLIBackend(LLMBackend):
     HTTP_BASE_URL = "https://chatgpt.com/backend-api/codex"
 
     def __init__(self, model, timeout_s=300, context_size=128000, executable="codex", effort="",
-                 transport="default", stream_idle_timeout_s=60):
+                 transport="default", stream_idle_timeout_s=60, runaway_whitespace=200, runaway_retries=2):
+        if int(runaway_whitespace) < 0 or int(runaway_retries) < 0:
+            raise ValueError("runaway_whitespace y runaway_retries no pueden ser negativos")
+        self.runaway_whitespace, self.runaway_retries = int(runaway_whitespace), int(runaway_retries)
         if transport not in ("default", "http"):
             raise ValueError("transport debe ser default o http")
         if float(stream_idle_timeout_s) <= 0:
@@ -115,6 +169,19 @@ class CodexCLIBackend(LLMBackend):
         return self._context_size
 
     def chat(self, messages, schema, params, enable_thinking, on_progress, should_cancel):
+        """Ejecuta codex; si la salida se desboca (espacios sin fin) aborta pronto y repite sin gastar un intento del Core."""
+        last = None
+        for attempt in range(self.runaway_retries + 1):
+            try:
+                return self._attempt(messages, schema, on_progress, should_cancel)
+            except RunawayOutput as exc:
+                last = exc
+                log.warning("codex: %s (intento %d de %d)", exc, attempt + 1, self.runaway_retries + 1)
+                if should_cancel():
+                    raise Cancelled()
+        raise last
+
+    def _attempt(self, messages, schema, on_progress, should_cancel):
         if should_cancel():
             raise Cancelled()
         with tempfile.TemporaryDirectory(prefix="flashback-codex-") as directory:
@@ -128,20 +195,30 @@ class CodexCLIBackend(LLMBackend):
                        "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                        "--output-schema", str(schema_path), "--output-last-message", str(output_path), "--json", "-"]
             start = time.monotonic()
+            errors_path = root / "stderr.log"
+            watch = StreamWatch(self.runaway_whitespace) if self.runaway_whitespace and self.transport == "http" else None
+            # El hijo escribe en `errors`; `reader` es otro descriptor con su propio desplazamiento para leer a la vez.
             with tempfile.TemporaryFile(mode="w+b") as prompt_file, tempfile.TemporaryFile(mode="w+b") as events, \
-                    tempfile.TemporaryFile(mode="w+b") as errors:
+                    open(errors_path, "wb") as errors, open(errors_path, "rb") as reader:
                 prompt_file.write(prompt.encode("utf-8"))
                 prompt_file.seek(0)
                 # El registro de codex se conserva en un temporal para explicar cuelgues y fallos.
-                env = {**os.environ, "RUST_LOG": os.environ.get("CODEX_RUST_LOG", "info")}
+                default_log = "info,codex_api::sse::responses=trace" if watch is not None else "info"
+                env = {**os.environ, "RUST_LOG": os.environ.get("CODEX_RUST_LOG", default_log)}
                 process = subprocess.Popen(command, cwd=directory, stdin=prompt_file, stdout=events, stderr=errors,
                                            env=env, start_new_session=True)
+                last_check = 0.0
                 try:
                     while process.poll() is None:
                         if should_cancel():
                             raise Cancelled()
+                        if watch is not None and time.monotonic() - last_check >= 0.3:
+                            last_check = time.monotonic()
+                            watch.feed(reader.read())
+                            if watch.verdict():
+                                raise RunawayOutput(f"salida desbocada: {watch.verdict()}; {watch.summary()}"[:1500])
                         if time.monotonic() - start >= self.timeout_s:
-                            detail = _diagnostics(events, errors)
+                            detail = _diagnostics(events, reader, watch=watch)
                             log.warning("codex exec sin respuesta tras %.0f s: %s", self.timeout_s, detail)
                             raise TimeoutError(f"codex exec agotó el tiempo límite ({detail})"[:1500])
                         time.sleep(0.05)
@@ -153,7 +230,7 @@ class CodexCLIBackend(LLMBackend):
                             raise BackendUnavailable(problems[0], usage_limit_wait(problems[0]))
                         raise RuntimeError(
                             f"codex exec terminó con código {process.returncode}: {'; '.join(problems) or 'sin mensaje'} "
-                            f"({_diagnostics(events, errors)})"[:1500])
+                            f"({_diagnostics(events, reader, watch=watch)})"[:1500])
                     try:
                         result = output_path.read_text(encoding="utf-8")
                         parsed = json.loads(result)

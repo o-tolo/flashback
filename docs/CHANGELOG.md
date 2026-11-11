@@ -4,6 +4,19 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Post-H8 — Generaciones desbocadas: causa y guarda (2026-11-11)
+
+**Hecho**
+- Causa localizada: el modelo cierra bien el JSON hasta cierto punto y luego emite espacios y tabuladores sin fin; ~15 % de las generaciones, independiente del prompt, el tamaño o las plazas. Cada una bloqueaba una plaza hasta el límite de tiempo (≈40 % del tiempo de plaza en la tanda de redes).
+- `codex_cli`: guarda `StreamWatch` (aborta al detectar `runaway_whitespace` blancos seguidos y repite en el mismo trabajo, `runaway_retries`), diagnósticos con la última salida, lector propio del registro. `timeout_s` de `generate` a 40 s en la configuración de usuario.
+- Subir un apunte desde la web ya no genera solo: `GENERATION_REQUIRE_CONFIRMATION='true'` en `core.env`; la generación se lanza desde «Generación». Test nuevo.
+
+**Pendiente/límites**
+- La guarda se probó con un Codex falso y 20 llamadas reales sin desbordes (no se pudo provocar uno a voluntad); queda medir la tasa real en la próxima tanda.
+- Solo con `transport: http`.
+
+**Dependencias nuevas:** ninguna.
+
 ## Post-H8 — Explicaciones didácticas y marca «Mejorar explicación» (2026-11-11)
 
 **Hecho**
