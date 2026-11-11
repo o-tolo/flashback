@@ -4,6 +4,21 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Post-H8 — Explicaciones didácticas y marca «Mejorar explicación» (2026-11-11)
+
+**Hecho**
+- Las explicaciones repetían la respuesta (media 124 caracteres, mínimo 60). Prompts de generación, corrección y verificación v2: 2-4 frases (250-450 caracteres) con idea clave, causa y contraste con el distractor más tentador; se permite conocimiento general solo para explicar. El verificador marca `bad_explanation` si la explicación solo reformula. Core: V3 exige 150-600 caracteres y V7 que aporte al menos 6 palabras significativas más que el enunciado y la respuesta.
+- Trabajo `improve_explanation` (perfil `generate`, uno por pregunta; sin perfil nuevo): solo cambia la explicación, sube `payload_version` y llega al móvil por la réplica.
+- Marca con tipo (`question_flags.kind`, migración 0008; `POST /flags` con `kind` = `wrong`|`explanation`): «Mejorar explicación» no oculta la pregunta ni pasa por el revisor y encola un `improve_explanation` de prioridad manual. En la app, «Marcar para revisión» abre un diálogo con las dos opciones (Room v3, `MIGRATION_2_3`).
+- Se encolaron a mano 397 trabajos `improve_explanation` (prioridad masiva) para las preguntas existentes; la cola sigue pausada y el Worker parado por decisión del usuario.
+- Verificado con Codex real: 2 preguntas generadas con el prompt nuevo (247 y 254 caracteres, validan), un `improve_explanation` de extremo a extremo desde la app en un emulador contra una copia del Core, y una explicación tautológica marcada `bad_explanation`.
+
+**Pendiente/límites**
+- 66 de las 397 explicaciones ya cumplen las reglas nuevas; se reescriben igualmente porque se pidieron todas.
+- CI de Android: la causa del fallo (`setup-android@v3` ejecutando `sdkmanager tools`) está corregida en el workflow pero aún sin comprobar en GitHub.
+
+**Dependencias nuevas:** ninguna.
+
 ## Post-H8 — Paralelismo en el Worker y `avoid` al reclamar (2026-11-11)
 
 **Hecho**

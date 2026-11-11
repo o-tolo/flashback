@@ -172,6 +172,31 @@ class RepositoryTest {
             assertNotNull(reopened.store.flags().single().sentAt)
         } finally { disk.close(); context.deleteDatabase(name) }
     }
+    @Test fun explanationFlagIsSentWithItsKindAndThenForgotten() = runBlocking {
+        val session = repository.createSession(Criteria(limit = 1))
+        repository.answer(session.id, 0, "correct", 5000)
+        repository.flag(session.id, 0, "explanation")
+        val flag = repository.store.flags().single()
+        assertEquals("explanation", flag.kind)
+        assertEquals("wrong", FlagRow("x", "q", "t").kind)  // por defecto, la marca clásica
+        var sent: FlagPayload? = null
+        val api = CoreApi("https://test.invalid", "test", HttpClient(MockEngine { request ->
+            sent = decode<FlagPayload>((request.body as io.ktor.http.content.TextContent).text)
+            respond(wire.encodeToString(FlagOutcome(flag.id, "recorded", true, "active")), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }))
+        SyncCoordinator(repository).uploadFlags(api)
+        assertEquals("explanation", sent!!.kind)
+        assertTrue(repository.store.flags().isEmpty())  // no oculta nada: no hace falta conservarla
+    }
+    @Test fun explanationFlagDoesNotBlockTheQuestionButWrongFlagDoes() = runBlocking {
+        val session = repository.createSession(Criteria(limit = 1))
+        val questionId = session.items[0].question.id
+        repository.store.putFlag(FlagRow("e", questionId, "t", kind = "explanation"))
+        assertFalse(repository.store.flags().any { it.kind == "wrong" })
+        repository.store.putFlag(FlagRow("w", questionId, "t", kind = "wrong"))
+        assertEquals(setOf("e", "w"), repository.store.flags().map { it.id }.toSet())
+        assertTrue(repository.plan(Criteria(limit = 500)).items.none { it.question.id == questionId })  // la errónea sí la oculta
+    }
     @Test fun differentSchedulerVersionQueuesWithoutRescheduling() = runBlocking {
         val meta = repository.meta<ReplicaMeta>("replica")!!
         repository.putMeta("replica", meta.copy(parameters = meta.parameters.copy(scheduler_version = "other", offline_rescheduling = true)))

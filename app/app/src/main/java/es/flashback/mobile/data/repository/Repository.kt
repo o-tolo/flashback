@@ -93,7 +93,7 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
         val history = store.archives().filter { it.serverId == meta.serverId }
         val canSchedule = meta.parameters.offline_rescheduling && meta.parameters.scheduler_version == FSRS_VERSION
         val provisional = store.provisionalStates().associateBy { it.questionId }
-        val blocked = store.flags().map { it.questionId }.toMutableSet()
+        val blocked = store.flags().filter { it.kind == "wrong" }.map { it.questionId }.toMutableSet()
         if (!canSchedule) blocked += pending.map { it.questionId } + history.filter { it.reconciledAt == null }.map { it.questionId }
         store.sessions().filter { it.serverId == meta.serverId && it.state != "completed" }.forEach { row -> decode<ReviewSession>(row.json).items.filter { it.skipped == null }.forEach { blocked += it.question.id } }
         var invalid = 0
@@ -130,7 +130,7 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
         if (session.current != expected) return@withTransaction session
         val item = session.items[expected]
         if (item.reviewId != null) return@withTransaction session
-        require(item.skipped == null && item.options.any { it.id == selected } && store.flags().none { it.questionId == item.question.id })
+        require(item.skipped == null && item.options.any { it.id == selected } && store.flags().none { it.questionId == item.question.id && it.kind == "wrong" })
         val meta = meta<ReplicaMeta>("replica") ?: error("No hay catálogo activo.")
         require(meta.serverId == session.serverId) { "Esta sesión pertenece a otro Core." }
         require(store.record(meta.activeGeneration, "question", item.question.id)?.deleted == false) { "Esta pregunta se ha retirado. Su respuesta no se ha guardado; continúa con la siguiente." }
@@ -146,12 +146,13 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
         val items = session.items.toMutableList(); items[expected] = item.copy(selectedOptionId = selected, reviewId = payload.id, correct = payload.correct, elapsedMs = payload.elapsed_ms)
         session.copy(items = items, state = "active", updatedAt = payload.reviewed_at).also { saveSession(it) }
     }
-    suspend fun flag(id: String, expected: Int, now: Instant = Instant.now()) = db.withTransaction {
+    suspend fun flag(id: String, expected: Int, kind: String = "wrong", now: Instant = Instant.now()) = db.withTransaction {
+        require(kind == "wrong" || kind == "explanation") { "Tipo de marca desconocido." }
         val session = session(id)
         require(session.current == expected && session.serverId == preferences.get().serverId)
         val item = session.items[expected]
         require(item.reviewId != null)
-        if (store.flags().none { it.questionId == item.question.id }) store.putFlag(FlagRow(UUID.randomUUID().toString(), item.question.id, now.toString()))
+        if (store.flags().none { it.questionId == item.question.id && it.kind == kind }) store.putFlag(FlagRow(UUID.randomUUID().toString(), item.question.id, now.toString(), kind = kind))
         val next = expected + 1
         saveSession(session.copy(current = if (next < session.items.size) next else expected, state = if (next < session.items.size) "active" else "completed", updatedAt = now.toString()))
     }

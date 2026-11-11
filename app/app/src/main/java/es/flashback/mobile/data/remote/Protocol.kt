@@ -102,5 +102,5 @@ fun day(value: String) { requireProtocol(Regex("\\d{4}-\\d{2}-\\d{2}").matches(v
 }
 inline fun <reified T> decode(value: String): T = try { wire.decodeFromString<T>(value) } catch (_: Exception) { throw ProtocolException() }
 
-@Serializable data class FlagPayload(val id: String, val question_id: String, val flagged_at: String)
+@Serializable data class FlagPayload(val id: String, val question_id: String, val flagged_at: String, val kind: String = "wrong")
 @Serializable data class FlagOutcome(val id: String, val status: String, val acknowledged: Boolean, val question_status: String? = null)

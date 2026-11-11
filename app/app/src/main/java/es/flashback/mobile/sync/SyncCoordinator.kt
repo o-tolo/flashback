@@ -102,10 +102,11 @@ class SyncCoordinator(private val repository: Repository) {
     }
     suspend fun uploadFlags(api: CoreApi) {
         for (flag in store.flags().filter { it.sentAt == null }) {
-            val result = api.flag(FlagPayload(flag.id, flag.questionId, flag.flaggedAt))
+            val result = api.flag(FlagPayload(flag.id, flag.questionId, flag.flaggedAt, flag.kind))
             requireProtocol(result.id == flag.id && result.status in listOf("recorded", "duplicate", "unknown_question", "conflict") && result.acknowledged == (result.status != "conflict"))
             if (result.status == "conflict") throw IllegalStateException("La marca de revisión tiene un conflicto de UUID y sigue guardada.")
-            store.putFlag(flag.copy(sentAt = Instant.now().toString()))
+            // Una marca de explicación no oculta nada: una vez enviada no hace falta conservarla.
+            if (flag.kind == "explanation") store.deleteFlag(flag.id) else store.putFlag(flag.copy(sentAt = Instant.now().toString()))
         }
     }
     private suspend fun applyRecords(generation: String, records: List<SyncRecord>) {

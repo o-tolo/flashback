@@ -17,7 +17,7 @@ data class ArchiveRow(@PrimaryKey val id: String, val serverId: String, val sess
 @Entity(tableName = "provisional_state")
 data class ProvisionalRow(@PrimaryKey @ColumnInfo(name = "question_id") val questionId: String, val state: String, val due: String?, val stability: Double, val difficulty: Double, val reps: Long, val lapses: Long, @ColumnInfo(name = "last_review") val lastReview: String?, @ColumnInfo(name = "applied_through_log_id") val appliedThroughLogId: String)
 @Entity(tableName = "pending_flags")
-data class FlagRow(@PrimaryKey val id: String, @ColumnInfo(name = "question_id") val questionId: String, @ColumnInfo(name = "flagged_at") val flaggedAt: String, @ColumnInfo(name = "sent_at") val sentAt: String? = null)
+data class FlagRow(@PrimaryKey val id: String, @ColumnInfo(name = "question_id") val questionId: String, @ColumnInfo(name = "flagged_at") val flaggedAt: String, @ColumnInfo(name = "sent_at") val sentAt: String? = null, @ColumnInfo(name = "kind", defaultValue = "wrong") val kind: String = "wrong")
 @Dao interface Store {
     @Query("SELECT * FROM provisional_state") suspend fun provisionalStates(): List<ProvisionalRow>
     @Query("SELECT * FROM provisional_state WHERE question_id=:id") suspend fun provisional(id: String): ProvisionalRow?
@@ -54,12 +54,19 @@ data class FlagRow(@PrimaryKey val id: String, @ColumnInfo(name = "question_id")
     @Query("SELECT * FROM outcomes WHERE id=:id") suspend fun archive(id: String): ArchiveRow?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putArchive(row: ArchiveRow)
 }
-@Database(entities = [ReplicaRow::class, MetaRow::class, SessionRow::class, OutboxRow::class, ArchiveRow::class, ProvisionalRow::class, FlagRow::class], version = 2, exportSchema = true)
+@Database(entities = [ReplicaRow::class, MetaRow::class, SessionRow::class, OutboxRow::class, ArchiveRow::class, ProvisionalRow::class, FlagRow::class], version = 3, exportSchema = true)
 abstract class FlashbackDatabase : RoomDatabase() { abstract fun store(): Store }
 
 val MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS `provisional_state` (`question_id` TEXT NOT NULL, `state` TEXT NOT NULL, `due` TEXT, `stability` REAL NOT NULL, `difficulty` REAL NOT NULL, `reps` INTEGER NOT NULL, `lapses` INTEGER NOT NULL, `last_review` TEXT, `applied_through_log_id` TEXT NOT NULL, PRIMARY KEY(`question_id`))")
         db.execSQL("CREATE TABLE IF NOT EXISTS `pending_flags` (`id` TEXT NOT NULL, `question_id` TEXT NOT NULL, `flagged_at` TEXT NOT NULL, `sent_at` TEXT, PRIMARY KEY(`id`))")
+    }
+}
+
+/** Marcas con tipo: `wrong` (pregunta errónea, la oculta) o `explanation` (pide mejorar la explicación). */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `pending_flags` ADD COLUMN `kind` TEXT NOT NULL DEFAULT 'wrong'")
     }
 }

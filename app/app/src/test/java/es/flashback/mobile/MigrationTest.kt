@@ -36,11 +36,12 @@ class MigrationTest {
             old.execSQL("INSERT INTO metadata (`key`,json) VALUES ('example','preserved')")
             old.version = 1
         }
-        val migrated = Room.databaseBuilder(context, FlashbackDatabase::class.java, name).addMigrations(MIGRATION_1_2).allowMainThreadQueries().build()
+        val migrated = Room.databaseBuilder(context, FlashbackDatabase::class.java, name).addMigrations(MIGRATION_1_2, MIGRATION_2_3).allowMainThreadQueries().build()
         try {
             assertEquals("preserved", migrated.store().meta("example")!!.json)
             migrated.store().putFlag(FlagRow("flag", "question", "time"))
             assertEquals(1, migrated.store().flags().size)
+            assertEquals("wrong", migrated.store().flags().single().kind)
         } finally { migrated.close(); context.deleteDatabase(name) }
     }
 }

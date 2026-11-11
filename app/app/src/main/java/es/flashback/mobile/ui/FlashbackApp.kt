@@ -300,7 +300,9 @@ private fun connectionBadge(data: Dashboard, phase: String): Pair<String, String
                         Markdown(item.question.payload.explanation, sizeSp = 15f)
                     }
                     Text("Respuesta guardada. La planificación local se confirma al sincronizar con Core.", style = MaterialTheme.typography.bodySmall, color = fb.soft)
-                    GhostButton("Marcar para revisión", { vm.flag(session) }, enabled = !busy, icon = "flag")
+                    var marking by rememberSaveable(id, session.current) { mutableStateOf(false) }
+                    GhostButton("Marcar para revisión", { marking = true }, enabled = !busy, icon = "flag")
+                    if (marking) FlagDialog(dismiss = { marking = false }) { kind -> marking = false; vm.flag(session, kind) }
                     PrimaryButton(if (session.current + 1 == session.items.size) "Ver resultados" else "Siguiente", { vm.advance(session) }, enabled = !busy, icon = "arrow")
                 }
             }
@@ -336,4 +338,20 @@ private fun connectionBadge(data: Dashboard, phase: String): Pair<String, String
             SecondaryButton("${s.createdAt}\n${s.items.count { it.reviewId != null }} respuestas · ${s.items.count { it.correct == true }} aciertos · ${s.state}", { nav.navigate(if (s.state == "completed") "results/${s.id}" else "study/${s.id}") })
         }
     }
+}
+
+/** Elige qué marcar de la pregunta: un error (la oculta hasta revisarla) o una explicación que no enseña. */
+@Composable private fun FlagDialog(dismiss: () -> Unit, choose: (String) -> Unit) {
+    val fb = LocalFb.current
+    AlertDialog(onDismissRequest = dismiss, containerColor = fb.panel, titleContentColor = fb.ink, textContentColor = fb.muted,
+        title = { Text("¿Qué quieres marcar?", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Pregunta o respuesta errónea", { choose("wrong") })
+                Text("La pregunta se oculta hasta que se revise.", style = MaterialTheme.typography.bodySmall, color = fb.soft)
+                SecondaryButton("Mejorar la explicación", { choose("explanation") })
+                Text("La pregunta sigue disponible; la IA reescribirá su explicación.", style = MaterialTheme.typography.bodySmall, color = fb.soft)
+            }
+        },
+        confirmButton = {}, dismissButton = { TextButton(onClick = dismiss) { Text("Cancelar", color = fb.blueSoft) } })
 }
