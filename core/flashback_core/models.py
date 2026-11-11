@@ -601,6 +601,7 @@ JOB_TYPES = (
     "verify_flagged",
     "fix_question",
     "journal_compact",
+    "improve_explanation",
     "build_inventory", "build_outline", "build_refs", "build_section", "build_integrate", "build_fix",
     "verify_notes",
 )
@@ -613,6 +614,7 @@ JOB_TYPE_PROFILE = {
     "verify_flagged": "verify",
     "fix_question": "generate",
     "journal_compact": "build",
+    "improve_explanation": "generate",
     "build_inventory": "build", "build_outline": "build", "build_refs": "build",
     "build_section": "build", "build_integrate": "build", "build_fix": "build",
     "verify_notes": "verify",

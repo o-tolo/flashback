@@ -114,7 +114,7 @@ def test_real_core_claim_to_result(tmp_path):
     assert response.status_code == 200 and response.json()["enqueued"] > 0
     output = {"questions": [{"statement": "¿Qué une las aristas de un grafo?", "answer": "Vértices",
                              "distractors": ["Colores", "Matrices", "Pesos", "Caminos", "Árboles"],
-                             "explanation": "Las aristas conectan los vértices de un grafo y representan relaciones entre ellos.", "kind": "concept", "difficulty": 1}],
+                             "explanation": "Las aristas conectan los vértices de un grafo y representan relaciones entre ellos. Por eso, al dibujarlo, cada línea indica qué pares de nodos están vinculados, y esa información no depende de la posición ni del tamaño del dibujo.", "kind": "concept", "difficulty": 1}],
               "skipped_reason": None, "journal_entry": "Se generó una pregunta sobre grafos."}
     backend = FakeBackend([ChatResult(json.dumps(output), "stop", 120, 50)])
     core = CoreClient("http://testserver", "worker-token", "test-worker", client=client)
@@ -311,3 +311,29 @@ def test_concurrency_setting_is_validated(tmp_path):
     for bad in (0, -1, 17, "'dos'"):
         with pytest.raises(ValueError, match="concurrency"):
             load(bad)
+
+
+def test_improve_explanation_job_is_handled_with_the_generate_profile():
+    from flashback_worker.handlers import improve_explanation
+    from flashback_worker.profiles import JOB_PROFILES
+
+    assert JOB_PROFILES["improve_explanation"] == "generate"
+    data = {"question_id": "q1", "statement": "¿Qué estructura usa BFS?", "answer": "Cola", "distractors": ["Pila"],
+            "explanation": "FIFO.", "heading_path": "Grafos > BFS", "content": "BFS visita por niveles.", "language": "es"}
+    template, messages = improve_explanation.prepare(data)
+    assert template.ID == "qg.explain" and template.VERSION == 1
+    system, user = messages[0]["content"], messages[1]["content"]
+    assert "explicación" in system and "250" in system and "450" in system
+    assert "BFS visita por niveles." in user and "FIFO." in user
+
+
+def test_improve_explanation_runs_end_to_end_with_fake_backend():
+    job = {"job_id": 9, "type": "improve_explanation", "profile": "generate", "attempt": 1, "heartbeat_interval_s": 0.01,
+           "input": {"question_id": "q1", "statement": "¿Qué estructura usa BFS?", "answer": "Cola", "distractors": ["Pila"],
+                     "explanation": "FIFO.", "heading_path": "", "content": "", "language": "es"},
+           "output_schema": {"type": "object", "required": ["explanation", "journal_entry"],
+                             "properties": {"explanation": {"type": "string"}, "journal_entry": {"type": "string"}}}}
+    backend = FakeBackend([ChatResult(json.dumps({"explanation": "x" * 200, "journal_entry": "Mejorada."}), "stop")])
+    core = FakeCore(job)
+    make_worker(core, backend, "generate").run_once()
+    assert len(core.results) == 1 and not core.failures

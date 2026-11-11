@@ -32,7 +32,8 @@ LINT_RULES = {
 
 JOB_TYPE = {
     "generate_questions": "Generar preguntas", "verify_questions": "Verificar preguntas",
-    "fix_question": "Corregir una pregunta", "journal_compact": "Resumir diario de la asignatura",
+    "fix_question": "Corregir una pregunta", "improve_explanation": "Mejorar una explicación",
+    "journal_compact": "Resumir diario de la asignatura",
     "verify_flagged": "Revisar preguntas marcadas", "verify_notes": "Verificar apunte",
     "build_inventory": "Constructor · inventario", "build_outline": "Constructor · esquema",
     "build_refs": "Constructor · referencias", "build_section": "Constructor · redacción",
@@ -42,6 +43,7 @@ JOB_TYPE_HELP = {
     "generate_questions": "La IA lee un fragmento del apunte y propone preguntas tipo test.",
     "verify_questions": "Una segunda pasada comprueba que cada pregunta es correcta antes de activarla.",
     "fix_question": "La IA corrige una pregunta que el verificador ha rechazado.",
+    "improve_explanation": "La IA reescribe la explicación de una pregunta para que enseñe y no solo repita la respuesta.",
     "verify_flagged": "Revisa las preguntas que tú has marcado como erróneas.",
     "journal_compact": "Resume las notas internas que la IA guarda sobre la asignatura.",
 }

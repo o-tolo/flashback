@@ -4,7 +4,7 @@ from ..models import DocumentChunk, NoteBuild, Question, Verification
 from .dedup import check_duplicate
 from .questions import create_reviewable_question
 from .schemas import output_schema, schema_errors
-from .validation import validate_questions
+from .validation import explanation_errors, validate_questions
 
 
 class ResultValidationError(ValueError):
@@ -28,6 +28,9 @@ def validate_output(job, output, settings):
     if not errors and job.type == "fix_question" and output["result"] == "fixed" and output["question"] is not None:
         _, errors = validate_questions({"questions": [output["question"]], "skipped_reason": None,
                                         "journal_entry": output["journal_entry"]}, 1, settings)
+    if not errors and job.type == "improve_explanation":
+        errors = explanation_errors(output["explanation"], job.payload.get("statement", ""), job.payload.get("answer", ""),
+                                    settings, "explanation")
     if not errors and job.type == "verify_flagged":
         expected = [q["id"] for q in job.payload["questions"]]
         actual = [item["id"] for item in output["items"]]
@@ -129,6 +132,21 @@ def process_generate_questions(session, job, output, settings, embedder, run):
             "verify_job_id": verify.id if verify else None}
 
 
+def process_improve_explanation(session, job, output, settings):
+    """Sustituye solo la explicación; la pregunta conserva su estado, su respuesta y su programación FSRS."""
+    question = session.get(Question, job.payload.get("question_id"))
+    if question is None or question.status not in ("active", "pending_verification"):
+        raise ResultConflictError("la pregunta ya no está vigente")
+    question.payload = {**question.payload, "explanation": output["explanation"].strip()}
+    question.payload_version += 1
+    from .projection import project_document_questions
+    from .questions import question_document
+    document = question_document(session, question)
+    if document is not None:
+        project_document_questions(session, document, settings)
+    return {"improved": [question.id]}
+
+
 def process_result(session, job, output, settings, embedder, run):
     if job.build_id:
         build = session.get(NoteBuild, job.build_id)
@@ -150,4 +168,6 @@ def process_result(session, job, output, settings, embedder, run):
     if job.type == "journal_compact":
         from .journal import apply_compaction
         return apply_compaction(session, job, output)
+    if job.type == "improve_explanation":
+        return process_improve_explanation(session, job, output, settings)
     raise ResultValidationError(f"tipo de trabajo desconocido: {job.type}")

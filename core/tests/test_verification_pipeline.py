@@ -12,7 +12,9 @@ from tests.test_mobile_sync import Replica, download
 
 QUESTION = {"statement": "¿Qué conecta una arista en un grafo?", "answer": "Vértices",
             "distractors": ["Colores", "Matrices", "Pesos", "Caminos", "Árboles"],
-            "explanation": "Una arista conecta dos vértices y representa una relación entre ellos en el grafo.",
+            "explanation": ("Una arista conecta dos vértices y representa una relación entre ellos en el grafo. En un mapa de carreteras, cada "
+                           "carretera une dos ciudades: la ciudad no es la arista sino el punto que enlaza, por eso se habla de relación entre "
+                           "nodos y no de colores, pesos ni caminos completos."),
             "kind": "concept", "difficulty": 1}
 
 

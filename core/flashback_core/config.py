@@ -181,8 +181,12 @@ class Settings(BaseSettings):
                                      "en esta sección", "in this chapter we will", "in this section we"]
     ## @brief Solapamiento mínimo (difflib) para considerar que un fragmento nuevo sustituye a uno antiguo (D10).
     chunk_remap_overlap: float = Field(default=0.5, ge=0.0, le=1.0)
-    ## @brief Longitud mínima de la explicación de una pregunta generada (V3).
-    question_explanation_min_chars: int = Field(default=60, ge=1)
+    ## @brief Longitud mínima de la explicación de una pregunta generada (V3): lo bastante larga para enseñar.
+    question_explanation_min_chars: int = Field(default=150, ge=1)
+    ## @brief Longitud máxima de la explicación (V3): didáctica pero no excesiva.
+    question_explanation_max_chars: int = Field(default=600, ge=1)
+    ## @brief Palabras significativas que la explicación debe aportar más allá del enunciado y la respuesta (V7).
+    question_explanation_min_new_words: int = Field(default=6, ge=0)
     ## @brief Frases prohibidas en enunciados, opciones y explicaciones (V5, QG-2/QG-4).
     question_banned_phrases: list[str] = ["según el texto", "segun el texto", "en el fragmento", "como se menciona",
                                           "según el fragmento", "todas las anteriores", "ninguna de las anteriores",

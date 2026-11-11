@@ -11,14 +11,14 @@ from .backends.base import BackendUnavailable, Cancelled
 from .budget import InputTooLarge, check_budget
 from .config import Settings, load_profiles
 from .core_client import CoreClient, CoreError, CoreStopped
-from .handlers import (generate_questions, journal_compact, verify_questions, fix_question,
+from .handlers import (generate_questions, journal_compact, verify_questions, fix_question, improve_explanation,
                        build_inventory, build_outline, build_refs, build_section,
                        build_integrate, build_fix, verify_notes, verify_flagged)
 from .profiles import JOB_PROFILES, build_backends
 from .validate import validate
 
 HANDLERS = {"generate_questions": generate_questions, "journal_compact": journal_compact,
-            "verify_questions": verify_questions, "fix_question": fix_question,
+            "verify_questions": verify_questions, "fix_question": fix_question, "improve_explanation": improve_explanation,
             "build_inventory": build_inventory, "build_outline": build_outline, "build_refs": build_refs,
             "build_section": build_section, "build_integrate": build_integrate,
             "build_fix": build_fix, "verify_notes": verify_notes, "verify_flagged": verify_flagged}
