@@ -294,11 +294,28 @@ def test_portable_two_phase_selection_vectors(case):
         QuestionState(due=datetime.fromtimestamp(c["due_unix"], timezone.utc).replace(tzinfo=None)
                       if c["due_unix"] is not None else None),
         c["is_new"], c["retrievability"]) for c in case["candidates"]]
-    chosen = planning.select_candidates(candidates, groups, case["budget"], case["new_budget"], case["absolute_slot"])
+    chosen = planning.select_candidates(candidates, groups, case["budget"], case["new_budget"], case["absolute_slot"],
+                                        case["selection_version"])
     assert [c.question.id for c in chosen] == case["expected_question_ids"]
     assert dict(Counter(c.course.review_group_id for c in chosen)) == {
         int(key): value for key, value in case["expected_group_quotas"].items()}
     assert len({c.question.id for c in chosen}) == len(chosen)
+
+
+def test_new_questions_mix_courses_without_depending_on_course_id(session, settings, app):
+    # Regresión: con v1 las nuevas salían por course_id y una sesión corta nunca llegaba a los cursos altos.
+    group(session, 2, 1)
+    owners = [course(session, number, 2) for number in (1, 3, 4, 5)]
+    for owner in owners:
+        for number in range(owner.id * 100, owner.id * 100 + 40):
+            question(session, owner, number, new=True)
+    plan = planning.build_daily_plan(session, settings, app.state.scheduler, now=NOW, limit=20)
+    courses = [candidate.course.id for candidate in plan["candidates"]]
+    assert set(courses) == {1, 3, 4, 5}
+    assert all(a != b for a, b in zip(courses, courses[1:]))
+    settings.selection_version = "weighted-finish-v1"
+    legacy = planning.build_daily_plan(session, settings, app.state.scheduler, now=NOW, limit=20)
+    assert {candidate.course.id for candidate in legacy["candidates"]} == {1, 3}
 
 
 def test_weighted_allocation_redistributes_exhausted_groups(session, settings, app):

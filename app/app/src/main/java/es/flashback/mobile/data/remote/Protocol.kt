@@ -2,6 +2,8 @@ package es.flashback.mobile.data.remote
 
 import es.flashback.mobile.domain.DEFAULT_FAST_MS
 import es.flashback.mobile.domain.DEFAULT_SLOW_MS
+import es.flashback.mobile.domain.SELECTION_V1
+import es.flashback.mobile.domain.SELECTION_V2
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.time.*
@@ -44,7 +46,7 @@ fun day(value: String) { requireProtocol(Regex("\\d{4}-\\d{2}-\\d{2}").matches(v
 }
 @Serializable data class Parameters(val scheduler_version: String, val weights: List<Double>, val desired_retention: Double, val user_timezone: String, val new_questions_per_day: Long, val daily_question_budget: Long, val daily_review_goal: Long, val distractors_shown: Int, val selection_version: String, val offline_rescheduling: Boolean, val fsrs_fast_ms: Long = DEFAULT_FAST_MS, val fsrs_slow_ms: Long = DEFAULT_SLOW_MS) {
     fun validate() {
-        requireProtocol(scheduler_version.isNotEmpty() && selection_version == "weighted-finish-v1")
+        requireProtocol(scheduler_version.isNotEmpty() && selection_version in listOf(SELECTION_V1, SELECTION_V2))
         requireProtocol(weights.size == 19 && weights.all { it.isFinite() } && desired_retention.isFinite() && desired_retention in 0.0..1.0)
         requireProtocol(runCatching { ZoneId.of(user_timezone) }.isSuccess); count(new_questions_per_day); count(daily_question_budget); count(daily_review_goal); requireProtocol(distractors_shown in 1..100)
     }

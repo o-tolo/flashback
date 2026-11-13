@@ -5,6 +5,7 @@
 # @note Generar un plan no registra respuestas, reserva cupos ni reprograma estados FSRS.
 """Plan diario reproducible: FSRS, cuotas reales y reparto por pesos sin inanición."""
 
+import hashlib
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
@@ -119,6 +120,18 @@ class Candidate:
     retrievability: float | None
 
 
+## @brief Calcula la clave de desempate de una candidata según la versión de selección.
+# @details v2 usa el SHA-256 hexadecimal del UUID textual (UTF-8), que mezcla asignaturas sin
+# depender de ningún ID de curso; v1 conserva course.id. En ambos casos question.id es el último desempate.
+# @param candidate Candidata cuyo desempate se calcula.
+# @param selection_version weighted-finish-v1 o weighted-finish-v2.
+# @return Tupla comparable que sigue a (recuerdo, due) en el orden de selección.
+def tiebreak_key(candidate, selection_version):
+    if selection_version == "weighted-finish-v1":
+        return (candidate.course.id, candidate.question.id)
+    return (hashlib.sha256(candidate.question.id.encode("utf-8")).hexdigest(), candidate.question.id)
+
+
 ## @brief Selecciona repasos y después nuevas con cupos, pesos y desempates reproducibles.
 # @details Reparte cada fase entre los grupos con candidatas restantes usando
 # weighted_group_at en absolute_slot + len(selected). Conserva la posición global
@@ -130,6 +143,7 @@ class Candidate:
 # @param budget Máximo entero no negativo de candidatas, entre repasos y nuevas.
 # @param new_budget Máximo entero no negativo de nuevas seleccionables en esta llamada.
 # @param absolute_slot Posición inicial entera no negativa en la mezcla de grupos.
+# @param selection_version Versión del algoritmo; fija el último desempate (véase tiebreak_key).
 # @return Lista ordenada de Candidate, con hasta budget elementos y hasta new_budget
 # nuevas; budget=0 devuelve una lista vacía.
 # @exception KeyError Si falta en groups el grupo de alguna candidata que participa.
@@ -137,7 +151,8 @@ class Candidate:
 # @exception ZeroDivisionError Si pesos nulos incumplen el contrato del reparto.
 # @exception TypeError Si los vencimientos comparados mezclan fechas con y sin tzinfo.
 # @note Devuelve las referencias originales sin modificar las entidades ni registrar consumo.
-def select_candidates(candidates, groups, budget, new_budget, absolute_slot):
+def select_candidates(candidates, groups, budget, new_budget, absolute_slot,
+                      selection_version="weighted-finish-v2"):
     selected = []
     # Recordamos en last_course la última asignatura de cada grupo durante ambas fases.
     last_course = {}
@@ -153,11 +168,11 @@ def select_candidates(candidates, groups, budget, new_budget, absolute_slot):
             pool = pools[group_id]
             # Excluimos la última asignatura si quedan alternativas; si no, reutilizamos pool.
             alternatives = [c for c in pool if c.course.id != last_course.get(group_id)] or pool
-            # Ordenamos por recuerdo, due, ID de curso e ID de pregunta.
+            # Ordenamos por recuerdo, due y desempate de la versión (v2: hash del UUID).
             # Tratamos el recuerdo None como 1 y due ausente como datetime.max.
             chosen = min(alternatives, key=lambda c: (
                 c.retrievability if c.retrievability is not None else 1,
-                c.state.due or datetime.max, c.course.id, c.question.id))
+                c.state.due or datetime.max, *tiebreak_key(c, selection_version)))
             selected.append(chosen)
             pool.remove(chosen)
             last_course[group_id] = chosen.course.id
@@ -248,7 +263,7 @@ def build_daily_plan(session: Session, settings, scheduler, *, now=None, limit=1
     budget = max(0, settings.daily_question_budget - reviews)
     new_budget = max(0, settings.new_questions_per_day - new)
     chosen = select_candidates(candidates, groups, min(limit, budget), new_budget,
-                               day.toordinal() + reviews)
+                               day.toordinal() + reviews, settings.selection_version)
     return {"candidates": chosen, "generated_at": now, "local_date": day,
             "timezone": settings.user_timezone, "reviews_today": reviews, "new_answered_today": new,
             "daily_budget_remaining": budget, "new_budget_remaining": new_budget,

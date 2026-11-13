@@ -111,7 +111,7 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
                 SessionItem(q, row.revision, course.name, groups[course.review_group_id]?.name ?: "", course.review_group_id, emptyList(), isNew = fresh))
         }
         val usage = effectiveUsage(meta, pending, history, now)
-        val selected = Planning.select(candidates, groups.mapValues { it.value.weight }, minOf(criteria.limit.coerceIn(1,500).toLong(), usage.dailyRemaining).toInt(), usage.newRemaining, (Planning.ordinal(usage.today) + usage.reviews).toBigInteger(), exactWeights)
+        val selected = Planning.select(candidates, groups.mapValues { it.value.weight }, minOf(criteria.limit.coerceIn(1,500).toLong(), usage.dailyRemaining).toInt(), usage.newRemaining, (Planning.ordinal(usage.today) + usage.reviews).toBigInteger(), exactWeights, meta.parameters.selection_version)
         return Plan(selected.map { it.item!!.copy(options = Mcq.options(it.item.question, meta.parameters.distractors_shown)) }, usage, invalid, selected.count { !it.isNew }, selected.count { it.isNew })
     }
     suspend fun createSession(criteria: Criteria, now: Instant = Instant.now()): ReviewSession = db.withTransaction {

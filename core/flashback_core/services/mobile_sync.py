@@ -31,7 +31,7 @@ PROTOCOL_VERSION = 1
 
 ## @brief Construye los parámetros publicados que vinculan el cursor a la configuración.
 # @details Copia scheduler.w, o DEFAULT_WEIGHTS si falta w. Fija desired_retention
-# a 0.9, selection_version a weighted-finish-v1 y offline_rescheduling a False.
+# a 0.9, selection_version a settings.selection_version y offline_rescheduling a False.
 # @param settings Configuración con user_timezone, new_questions_per_day,
 # daily_question_budget, daily_review_goal y distractors_shown.
 # @param scheduler Planificador con version y, opcionalmente, pesos iterables en w.
@@ -44,7 +44,7 @@ def parameters(settings, scheduler, app_scheduler_version=None):
             "daily_question_budget": settings.daily_question_budget,
             "daily_review_goal": settings.daily_review_goal,
             "distractors_shown": settings.distractors_shown,
-            "selection_version": "weighted-finish-v1",
+            "selection_version": settings.selection_version,
             # C4: la app solo replanifica en local si comparte la versión del planificador del Core.
             "offline_rescheduling": app_scheduler_version == scheduler.version}
 

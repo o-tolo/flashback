@@ -4,6 +4,18 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Post-H8 — Selección diaria v2: nuevas mezcladas entre asignaturas (2026-11-13)
+
+**Hecho**
+- Causa: con `weighted-finish-v1` las nuevas se desempataban por `course_id`; con un solo grupo y sesiones cortas solo salían las asignaturas de id bajo (redes y SO I nunca llegaban).
+- `weighted-finish-v2`: el desempate es el SHA-256 del UUID de la pregunta (sin `course_id`). Mantiene la regla de no repetir asignatura consecutiva. Core (`services/planning.py`) y móvil (`Planning.kt`) lo implementan igual; vectores portables en `planning_v1.json` (casos v1 y v2 + caso de mezcla).
+- Nuevo ajuste `SELECTION_VERSION` (`weighted-finish-v2` por defecto, `weighted-finish-v1` para volver atrás). Cambiarlo cambia la huella de parámetros: los móviles hacen bootstrap solos, sin reinstalar. El móvil acepta ambas versiones y muestra la activa en Ajustes.
+
+**Pendiente/límites**
+- Un APK anterior rechaza `weighted-finish-v2` (`ProtocolException`): instalar primero el APK nuevo y después actualizar el Core.
+
+**Dependencias nuevas:** ninguna.
+
 ## Post-H8 — Generaciones desbocadas: causa y guarda (2026-11-11)
 
 **Hecho**

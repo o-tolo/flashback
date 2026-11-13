@@ -48,8 +48,20 @@ class DomainTest {
                 val q = value.jsonObject; val course = q.getValue("course_id").jsonPrimitive.long
                 Candidate(q.getValue("id").jsonPrimitive.content, course, courses.getValue(course), q.getValue("is_new").jsonPrimitive.boolean, q["retrievability"]?.jsonPrimitive?.doubleOrNull, q["due_unix"]?.jsonPrimitive?.longOrNull?.let { Instant.ofEpochSecond(it).toString() })
             }
-            assertEquals(c.getValue("expected_question_ids").jsonArray.map { it.jsonPrimitive.content }, Planning.select(candidates, weights, c.getValue("budget").jsonPrimitive.int, c.getValue("new_budget").jsonPrimitive.long, c.getValue("absolute_slot").jsonPrimitive.content.toBigInteger()).map { it.id })
+            assertEquals(c.getValue("expected_question_ids").jsonArray.map { it.jsonPrimitive.content }, Planning.select(candidates, weights, c.getValue("budget").jsonPrimitive.int, c.getValue("new_budget").jsonPrimitive.long, c.getValue("absolute_slot").jsonPrimitive.content.toBigInteger(), selectionVersion = c.getValue("selection_version").jsonPrimitive.content).map { it.id })
         }
+    }
+    @Test fun idHashMatchesCoreReference() {
+        // sha256 del UUID textual, calculado con hashlib en el Core.
+        assertEquals("7ac1b8d7010bb6cd3a3e84e7f90136b880bbc899e428ece49333372911ab9052", Planning.idHash("00000000-0000-0000-0000-000000000001"))
+    }
+    @Test fun newQuestionsMixCoursesInV2AndStayOrderedInV1() {
+        val pool = listOf(1L, 3L, 4L, 5L).flatMap { course -> (1..30).map { n -> Candidate("%08d-0000-0000-0000-%012d".format(course, n), course, 2, true, null, null) } }
+        val v2 = Planning.select(pool, mapOf(2L to 1.0), 20, 20, BigInteger.ZERO).map { it.courseId }
+        assertEquals(setOf(1L, 3L, 4L, 5L), v2.toSet())
+        v2.zipWithNext().forEach { (a, b) -> assertTrue(a != b) }
+        val v1 = Planning.select(pool, mapOf(2L to 1.0), 20, 20, BigInteger.ZERO, selectionVersion = SELECTION_V1).map { it.courseId }
+        assertEquals(setOf(1L, 3L), v1.toSet())
     }
     @Test fun canonicalRecallCurve() {
         fixture("fsrs_v1.json").getValue("retrievability").jsonArray.forEach { e ->

@@ -4,6 +4,7 @@
 # Las propiedades de rutas comprueban sus destinos al consultarlas.
 
 from functools import lru_cache
+from typing import Literal
 from pathlib import Path
 
 from pydantic import Field, model_validator
@@ -81,6 +82,12 @@ class Settings(BaseSettings):
     # @details Admite de 1 a 10000, con independencia del máximo daily_question_budget usado al
     # planificar.
     daily_review_goal: int = Field(default=20, ge=1, le=10000)
+    ## @brief Elige la versión del algoritmo de selección diaria que publica el Core.
+    # @details weighted-finish-v2 desempata por el hash SHA-256 del UUID de la pregunta, de modo que
+    # las nuevas se mezclan entre asignaturas. weighted-finish-v1 desempata por course_id (las
+    # nuevas salen asignatura a asignatura). Cambiarla cambia la huella de parámetros: los móviles
+    # hacen un bootstrap nuevo, sin reinstalar la app.
+    selection_version: Literal["weighted-finish-v1", "weighted-finish-v2"] = "weighted-finish-v2"
     ## @brief Selecciona la zona IANA que delimita los días de estudio.
     # @details ZoneInfo valida el nombre; cuotas y rachas siguen sus cambios de offset, con
     # instantes persistidos en UTC.

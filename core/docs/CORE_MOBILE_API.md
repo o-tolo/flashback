@@ -75,7 +75,7 @@ Todos los instantes de esta API son ISO 8601 con UTC (`Z` o `+00:00`).
     "daily_question_budget": 10000,
     "daily_review_goal": 20,
     "distractors_shown": 3,
-    "selection_version": "weighted-finish-v1",
+    "selection_version": "weighted-finish-v2",
     "offline_rescheduling": false
   },
   "generated_at": "2026-10-19T12:00:00Z"
@@ -207,7 +207,7 @@ incluyen todos los grupos habilitados. Manual exige filtros explícitos y puede
 incluir grupos deshabilitados. Filtro desconocido: 404; petición inválida: 422.
 El cliente puede construir el mismo conjunto desde su catálogo y parámetros.
 
-Reglas **weighted-finish-v1**:
+Reglas **weighted-finish-v2** (v1 sigue disponible con `SELECTION_VERSION=weighted-finish-v1`; el móvil acepta ambas):
 
 1. Excluir preguntas no activas, inválidas o sin estado, y due futuro. `new` exige
    estado new, reps=0, last_review=null. Vencidas: las demás con due <= ahora.
@@ -227,10 +227,12 @@ Reglas **weighted-finish-v1**:
 4. Solo participan grupos que aún tengan candidatos en la fase actual. Si un
    grupo se agota, su cupo se redistribuye inmediatamente entre los restantes.
 5. Dentro del grupo evitar repetir el curso anterior cuando haya alternativas;
-   entre alternativas ordenar por R ascendente, due ascendente, course_id y UUID.
+   entre alternativas ordenar por R ascendente, due ascendente y, en v2, el SHA-256
+   hexadecimal del UUID textual (UTF-8) y el UUID; v1 usaba course_id en lugar del hash,
+   lo que hacía salir las nuevas curso a curso. El hash mezcla asignaturas sin depender de IDs.
    `R = (1 + (19/81)*elapsed_days/stability)^(-0.5)` es la recuperabilidad del
    FSRS propio actual; estabilidad <=0 da R=0. Elapsed se limita a >=0 y sin
-   last_review se usa 0. Nuevas se ordenan por curso/UUID. No actualizar FSRS local.
+   last_review se usa 0. Nuevas se ordenan solo por el desempate de la versión (v2: hash del UUID). No actualizar FSRS local.
 
 `app/services/planning.py` es la referencia ejecutable; los fixtures
 `tests/fixtures/planning_v1.json` proporcionan secuencias concretas para una futura

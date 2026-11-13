@@ -169,7 +169,7 @@ class PlanningParameters(BaseModel):
     # el contenido debe aportar suficientes distractores válidos.
     distractors_shown: int
     ## @brief Identifica las reglas deterministas de selección de candidatas.
-    # @details v1 anuncia weighted-finish-v1: reparto por eventos racionales, prioridad de repasos y desempates.
+    # @details v1 anuncia weighted-finish-v2 (o v1 si se configura): reparto por eventos racionales, prioridad de repasos y desempates.
     selection_version: str
     ## @brief Desactiva la reprogramación FSRS persistente sin conexión.
     # @details Solo admite False; el cliente registra respuestas pendientes y recibe el estado canónico del Core.
