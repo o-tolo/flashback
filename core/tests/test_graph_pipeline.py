@@ -289,3 +289,30 @@ def test_graph_stats(client, session, settings, doc):
     run_extraction(client, session, settings, chunk, node_item("BFS", "BFS recorre un grafo por niveles.", BFS_QUOTE))
     stats = graph.graph_stats(session)
     assert stats["nodes_by_status"] == {"candidate": 1}
+
+
+def test_same_edge_from_subject_requires_and_judge_is_created_once(client, session, settings, doc):
+    chunk = chunk_with(doc, "BFS recorre")
+    _, out = run_extraction(client, session, settings, chunk,
+        node_item("BFS", "BFS recorre un grafo por niveles con una cola.", BFS_QUOTE),
+        node_item("Complejidad de BFS", "BFS cuesta O(V + E) con listas de adyacencia.",
+                  "Su complejidad es O(V + E) en listas de adyacencia.", subjects=["BFS", "bfs"], requires=["BFS"],
+                  semantic_type="property"))
+    send(client, jobs_of(session, "verify_nodes")[-1].id, verdicts(*[(i, "ok", None) for i in out["created"]]))
+    session.expire_all()
+    assert len(session.scalars(select(NodeEdge).where(NodeEdge.type == "requires")).all()) == 1
+
+
+def test_questions_of_a_chunk_are_verified_together(client, session, settings, doc):
+    chunk = chunk_with(doc, "BFS recorre")
+    _, out = run_extraction(client, session, settings, chunk,
+        node_item("BFS", "BFS recorre un grafo por niveles con una cola.", BFS_QUOTE),
+        node_item("Visitados", "BFS marca los vértices visitados para no repetirlos.", "Marca los vértices visitados para no repetir.",
+                  subjects=["BFS"], semantic_type="property"))
+    send(client, jobs_of(session, "verify_nodes")[-1].id, verdicts(*[(i, "ok", None) for i in out["created"]]))
+    first, second = jobs_of(session, "node_question")
+    assert send(client, first.id, {"question": GOOD_QUESTION, "journal_entry": "P."})["verify_job_id"] is None
+    other = {**GOOD_QUESTION, "statement": "¿Para qué marca BFS los vértices visitados durante el recorrido?", "answer": "Para no repetirlos."}
+    assert send(client, second.id, {"question": other, "journal_entry": "P."})["verify_job_id"]
+    verify = jobs_of(session, "verify_questions")
+    assert len(verify) == 1 and len(verify[0].payload["questions"]) == 2

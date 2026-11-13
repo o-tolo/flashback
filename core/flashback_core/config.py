@@ -231,11 +231,11 @@ class Settings(BaseSettings):
     priority_bulk: int = 0
 
     ## @brief Fija la URL del servicio de embeddings.
-    # @details EmbeddingClient retira las barras finales y añade /api/embed.
+    # @details EmbeddingClient retira las barras finales y añade /api/embed u /v1/embeddings según embedding_api.
     embedding_base_url: str = "http://127.0.0.1:11435"
     ## @brief Formato del servicio de embeddings: ollama (/api/embed) u openai (/v1/embeddings) (C3).
     embedding_api: str = "openai"
-    ## @brief Prefijos de tarea que algunos modelos exigen (consulta frente a documento); vacíos por defecto.
+    ## @brief Prefijos de tarea del modelo. embeddinggemma-2 usa el mismo prefijo de similitud para ambos lados (tarea simétrica).
     embedding_prefix_query: str = "task: sentence similarity | query: "
     embedding_prefix_document: str = "task: sentence similarity | query: "
     ## @brief Selecciona el modelo remoto de embeddings.

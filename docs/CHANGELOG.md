@@ -4,6 +4,39 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Grafo de conocimiento G2–G6: nodos, juez, verificación, stubs y pregunta por nodo (2026-11-13, rama `feat/grafo-conceptos`)
+
+Plan completo en `GRAFO.md` (fuera del repositorio). Implementado el núcleo de generación; **no** hay todavía bloqueo
+por prerrequisitos ni cambios en la app (G7–G9 pendientes de revisar los resultados).
+
+**Hecho**
+- Migración `0009`: `nodes`, `node_aliases`, `node_subjects`, `node_evidence`, `node_edges`, `node_tags`, `vec_nodes`;
+  `questions.node_id` (índice único `(node_id, type)`: un artefacto por tipo y nodo) y `question_states.unlocked_at` /
+  `last_correct` (columnas reservadas para G7).
+- Tubería en `services/nodes.py`: `extract_nodes` → duplicado exacto y cita literal (sin LLM) → embeddings + `judge_nodes`
+  solo por encima de `NODE_JUDGE_THRESHOLD` → `verify_nodes` → aristas, sujetos y stubs → `adopt_stub` (texto → inferido →
+  externo) → `node_question` → `verify_questions` existente. Las preguntas de un mismo fragmento se verifican juntas.
+- Worker: prompts `nodes.extract@2`, `nodes.judge@1`, `nodes.verify@1`, `nodes.adopt@1`, `qg.node@1` y sus handlers.
+- CLI: `flashback-core graph extract|advance|stats|reset-questions`.
+- Embeddings: modelo `google/embeddinggemma-2` (768 d) con prefijo de similitud simétrica y servidor local en
+  `deploy/embedding-server/` (formato OpenAI). Las tablas `vec_*` se recrean con `flashback-core reindex-embeddings`.
+
+**Decidido al implementar (diferencias con el plan)**
+- Los nombres de entidad se resuelven por coincidencia exacta o alias tras normalizar (sin tildes, signos ni artículos).
+  Con este modelo los embeddings de nombres cortos no discriminan (DES~RSA 0,86 frente a DES~Data Encryption Standard 0,87),
+  así que no se usan para nombres; el embedding solo se aplica a claims.
+- La similitud entre claims está comprimida (~0,80 de mediana entre pares no relacionados): el embedding solo filtra y decide el juez.
+- Un padre adoptivo `inferred`/`external` activa su pregunta tras validarla mecánicamente, sin `verify_questions` contra el
+  fragmento (que no lo define); queda con `provenance` distinta de `text`.
+
+**Pendiente/límites**
+- G7 (bloqueo y selección v3), G8 (app) y G9 (UI y métricas) no están hechos. El desbloqueo, `unlocked_at` y `last_correct`
+  todavía no se calculan.
+- Los nombres con variantes que no se normalizan igual («DES» / «Data Encryption Standard») crean stubs duplicados.
+- `NODE_JUDGE_THRESHOLD` (0,85) y `node_max_per_chunk` (8) están sin calibrar con más de una asignatura.
+
+**Dependencias nuevas:** solo para el servidor de embeddings (entorno aparte): `torch`, `torchvision`, `sentence-transformers`.
+
 ## Post-H8 — Selección diaria v2: nuevas mezcladas entre asignaturas (2026-11-13)
 
 **Hecho**

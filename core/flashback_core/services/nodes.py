@@ -17,6 +17,7 @@ import re
 import unicodedata
 
 from sqlalchemy import select, text
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from ..models import (DocumentChunk, Job, Node, NodeAlias, NodeEdge, NodeEvidence, NodeSubject, Question, Verification,
                       utcnow)
@@ -119,8 +120,13 @@ def add_edge(session, parent_id: str, child_id: str, kind: str, run_id: int | No
         return False
     if kind == "requires" and would_cycle(session, parent_id, child_id):
         return False
-    session.add(NodeEdge(parent_id=parent_id, child_id=child_id, type=kind, run_id=run_id))
-    return True
+    # INSERT ... ON CONFLICT DO NOTHING: dos trabajos paralelos (transacciones distintas) pueden crear la misma
+    # arista y el `get` de arriba no ve la escritura sin confirmar del otro. Esto además vuelca la sesión,
+    # así que una arista nueva ya es visible para la comprobación del siguiente intento.
+    created = session.execute(sqlite_insert(NodeEdge).values(
+        parent_id=parent_id, child_id=child_id, type=kind, run_id=run_id, created_at=utcnow()
+    ).on_conflict_do_nothing()).rowcount
+    return created == 1
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -654,11 +660,25 @@ def embed_new_active(session, embedder, nodes: list[Node]) -> None:
 # Pregunta por nodo
 # ---------------------------------------------------------------------------------------------------------------------
 
+def flush_question_verification(session, job, chunk, settings):
+    """Verifica juntas las preguntas de un fragmento: se espera a que no queden preguntas por generar de él."""
+    from .verification import enqueue_verification
+    if session.scalar(select(Job.id).where(Job.type == "node_question", Job.chunk_id == chunk.id, Job.id != job.id,
+                                           Job.invalidated_at.is_(None), Job.status.in_(["pending", "claimed"])).limit(1)):
+        return None
+    sent = {q["id"] for j in session.scalars(select(Job).where(Job.type == "verify_questions", Job.chunk_id == chunk.id,
+                                                              Job.status.in_(["pending", "claimed"])))
+            for q in j.payload.get("questions", [])}
+    waiting = [q for q in session.scalars(select(Question).where(
+        Question.chunk_id == chunk.id, Question.status == "pending_verification", Question.node_id.is_not(None))
+        .order_by(Question.created_at, Question.id)) if q.id not in sent]
+    return enqueue_verification(session, job, chunk, waiting, [], 0, settings)
+
+
 def process_node_question(session, job, output, settings, embedder, run):
     from .questions import create_reviewable_question
     from .results import ResultConflictError, ResultValidationError
     from .validation import validate_questions
-    from .verification import enqueue_verification
     node = session.get(Node, job.payload["node_id"])
     if node is None or node.status != "active":
         raise ResultConflictError("el nodo ya no está activo")
@@ -676,7 +696,7 @@ def process_node_question(session, job, output, settings, embedder, run):
         session, course_id=node.course_id or job.course_id, chunk_id=chunk.id, run_id=run.id, node_id=node.id,
         source_document_id=chunk.document_id, payload=payloads[0], status="pending_verification")
     if node.provenance == "text":
-        verify = enqueue_verification(session, job, chunk, [created], [], 0, settings)
+        verify = flush_question_verification(session, job, chunk, settings)
         return {"question": created.id, "verify_job_id": verify.id if verify else None}
     # Padre adoptivo (inferido/externo): el nodo ya se verificó contra la evidencia de sus hijos y el fragmento no
     # lo define, así que la verificación contra el fragmento no aplica. Se activa con la etiqueta de atención.

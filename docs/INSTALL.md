@@ -14,10 +14,14 @@ Si `python3` es anterior a 3.12, instala Python 3.12 o posterior con sus módulo
 venv y pip; el instalador también prueba `python3.12`. Se necesitan acceso a los
 paquetes Python y herramientas de compilación si alguna dependencia no ofrece
 un paquete binario para tu arquitectura. El servicio de embeddings corre en CPU
-junto al Core; sus valores predeterminados apuntan a Ollama en
-`http://127.0.0.1:11434` con `jina-embeddings-v5-text-small` y dimensión 1024.
-Configura un servidor y modelo compatibles antes de depender de las búsquedas
-vectoriales; la ausencia del servidor deja embeddings pendientes.
+junto al Core; sus valores predeterminados apuntan a un servidor de formato OpenAI
+en `http://127.0.0.1:11435` con `google/embeddinggemma-2` (Apache-2.0, 768 dimensiones,
+prefijo de similitud simétrica `task: sentence similarity | query: `). El servidor de
+referencia está en `deploy/embedding-server/server.py` (necesita `torch`, `torchvision`,
+`sentence-transformers>=6.1` y `transformers`, en un entorno aparte del Core; descarga
+unos 1,5 GB la primera vez y se ejecuta en float32). Cambiar de modelo o de dimensión exige
+`flashback-core reindex-embeddings` con las nuevas variables `EMBEDDING_*`; la ausencia del
+servidor deja embeddings pendientes sin bloquear el repaso.
 
 ## Con el instalador
 
