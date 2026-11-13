@@ -416,7 +416,7 @@ def test_empty_filtered_bootstrap_pages_still_advance_and_json_is_public(client,
     question = question_for(session, document)
     secret = "internal-mobile-sync-secret"
     question.payload = {**PAYLOAD, "token": secret, "jobs": ["not-public"],
-                        "embedding": [0.1] * 1024, "path": str(settings.db_path)}
+                        "embedding": [0.1] * 768, "path": str(settings.db_path)}
     session.commit()
     replica = Replica()
     _, pages = download(client, replica, "bootstrap", limit=1)

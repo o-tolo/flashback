@@ -20,7 +20,7 @@ from sqlalchemy import select, text, update
 
 from .config import Settings
 from .db import make_engine, make_session_factory, create_vec_tables
-from .models import DocumentChunk, EmbeddingState, Question, QuestionState, ReviewLog, SourceUnit
+from .models import DocumentChunk, EmbeddingState, Node, Question, QuestionState, ReviewLog, SourceUnit
 from .scheduler.fsrs import FSRSScheduler
 from .security import ROLES, load_devices, mask_token
 from .services.backup import backup_db, backup_status, dump_questions
@@ -45,12 +45,13 @@ def reindex(settings):
     engine = make_engine(settings)
     try:
         with engine.begin() as conn:
-            for name in ("vec_chunks", "vec_questions", "vec_units"):
+            for name in ("vec_chunks", "vec_questions", "vec_units", "vec_nodes"):
                 conn.exec_driver_sql(f"DROP TABLE IF EXISTS {name}")
             create_vec_tables(conn, settings.embedding_dim)
             conn.execute(update(DocumentChunk).values(embedded_at=None))
             conn.execute(update(Question).values(embedded_at=None))
             conn.execute(update(SourceUnit).values(embedded_at=None))
+            conn.execute(update(Node).values(embedded_at=None))
             conn.execute(text("DELETE FROM embedding_state"))
             conn.execute(EmbeddingState.__table__.insert().values(id=1, model=settings.embedding_model, dim=settings.embedding_dim))
     finally:
@@ -127,6 +128,36 @@ def restore(settings, source, reviews=None, force=False):
         temp.unlink(missing_ok=True)
         for suffix in ("-wal", "-shm"):
             Path(str(temp) + suffix).unlink(missing_ok=True)
+
+
+def graph_command(settings, args):
+    """Operaciones del grafo de conocimiento (docs/GRAFO.md): extraer, avanzar, estadísticas y vaciar preguntas."""
+    from sqlalchemy import select as sa_select
+    from .models import Course
+    from .services import nodes as graph
+    from .services.embeddings import EmbeddingClient
+    engine = make_engine(settings)
+    try:
+        with make_session_factory(engine)() as session:
+            if args.graph_action == "extract":
+                course = session.scalar(sa_select(Course).where(Course.slug == args.course))
+                if course is None:
+                    raise ValueError(f"No existe el curso {args.course}")
+                jobs = graph.enqueue_course_extraction(session, course.id, settings, args.limit, args.force)
+                session.commit()
+                print(f"{len(jobs)} trabajos extract_nodes encolados")
+            elif args.graph_action == "advance":
+                print(graph.advance_candidates(session, settings, EmbeddingClient(settings)))
+                session.commit()
+            elif args.graph_action == "stats":
+                print(json.dumps(graph.graph_stats(session), ensure_ascii=False, indent=2, default=str))
+            elif args.graph_action == "reset-questions":
+                if not args.yes:
+                    raise ValueError("Borra todas las preguntas, su estado y su historial. Haz antes `flashback-core backup` y repite con --yes")
+                print(f"{graph.reset_questions(session)} preguntas borradas")
+                session.commit()
+    finally:
+        engine.dispose()
 
 
 def Session_for_restore(engine):
@@ -207,6 +238,18 @@ def main(argv=None):
     cmd.add_argument("--reviews", type=Path)
     cmd.add_argument("--data-dir", type=Path)
     cmd.add_argument("--force", action="store_true")
+    graph = sub.add_parser("graph")
+    graph_sub = graph.add_subparsers(dest="graph_action", required=True)
+    extract = graph_sub.add_parser("extract")
+    extract.add_argument("--course", required=True)
+    extract.add_argument("--limit", type=int)
+    extract.add_argument("--force", action="store_true")
+    extract.add_argument("--data-dir", type=Path)
+    for name in ("advance", "stats"):
+        graph_sub.add_parser(name).add_argument("--data-dir", type=Path)
+    reset = graph_sub.add_parser("reset-questions")
+    reset.add_argument("--yes", action="store_true")
+    reset.add_argument("--data-dir", type=Path)
     devices = sub.add_parser("devices")
     device_sub = devices.add_subparsers(dest="device_action", required=True)
     add = device_sub.add_parser("add")
@@ -231,6 +274,8 @@ def main(argv=None):
             restore(settings, args.db, args.reviews, args.force)
         elif args.action == "reindex-embeddings":
             reindex(settings)
+        elif args.action == "graph":
+            graph_command(settings, args)
         elif args.action == "devices":
             if args.device_action == "add":
                 settings.data_dir.mkdir(parents=True, exist_ok=True)

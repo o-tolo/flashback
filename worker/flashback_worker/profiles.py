@@ -8,7 +8,9 @@ from .config import external_allowed
 JOB_PROFILES = {"generate_questions": "generate", "journal_compact": "build", "verify_questions": "verify", "fix_question": "generate",
                 "improve_explanation": "generate",
                 "build_inventory": "build", "build_outline": "build", "build_refs": "build",
-                "build_section": "build", "build_integrate": "build", "build_fix": "build", "verify_notes": "verify", "verify_flagged": "verify"}
+                "build_section": "build", "build_integrate": "build", "build_fix": "build", "verify_notes": "verify", "verify_flagged": "verify",
+                "extract_nodes": "generate", "judge_nodes": "verify", "verify_nodes": "verify", "adopt_stub": "generate",
+                "node_question": "generate"}
 
 
 def build_backends(profiles):

@@ -107,7 +107,7 @@ def test_pipeline_and_sync(client, session, settings, path):
 def test_exact_and_semantic_candidates(client, session, settings, embedder):
     doc = setup_document(client, session, settings)
     embedder.up = True
-    vector = [1.0] + [0.0] * 1023
+    vector = [1.0] + [0.0] * 767
     other_text = "¿Qué une una arista?"
     embedder.vectors[other_text] = vector
     embedder.vectors[QUESTION["statement"]] = vector

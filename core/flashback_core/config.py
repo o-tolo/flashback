@@ -58,6 +58,15 @@ class Settings(BaseSettings):
     ## @brief Fija la similitud coseno mínima inclusiva para solicitar un juicio de duplicidad.
     # @note Settings no acota los umbrales de similitud ni comprueba su orden relativo.
     dedup_judge_threshold: float = Field(default=0.88, ge=0.0, le=1.0)
+    ## @brief Similitud coseno mínima entre claims de nodos para que decida el juez de duplicados (T, grafo).
+    # @note Con embeddinggemma-2 y el prefijo de similitud los textos sin relación ya puntúan ~0,75: se calibra con datos.
+    node_judge_threshold: float = Field(default=0.85, ge=0.0, le=1.0)
+    ## @brief Vecinos máximos que se entregan al juez por cada nodo candidato.
+    node_judge_max_candidates: int = Field(default=3, ge=1, le=10)
+    ## @brief Nodos máximos que puede devolver la extracción de un fragmento.
+    node_max_per_chunk: int = Field(default=8, ge=1, le=30)
+    ## @brief Permite que la adopción de stubs use conocimiento general del LLM como último recurso.
+    graph_external_parents: bool = True
     ## @brief Fija los minutos de reserva añadidos a la hora UTC por claim y heartbeat.
     # @details La caducidad permite recuperar el trabajo; no basta por sí sola para rechazar un
     # resultado válido.
@@ -223,20 +232,20 @@ class Settings(BaseSettings):
 
     ## @brief Fija la URL del servicio de embeddings.
     # @details EmbeddingClient retira las barras finales y añade /api/embed.
-    embedding_base_url: str = "http://127.0.0.1:11434"
+    embedding_base_url: str = "http://127.0.0.1:11435"
     ## @brief Formato del servicio de embeddings: ollama (/api/embed) u openai (/v1/embeddings) (C3).
-    embedding_api: str = "ollama"
+    embedding_api: str = "openai"
     ## @brief Prefijos de tarea que algunos modelos exigen (consulta frente a documento); vacíos por defecto.
-    embedding_prefix_query: str = ""
-    embedding_prefix_document: str = ""
+    embedding_prefix_query: str = "task: sentence similarity | query: "
+    embedding_prefix_document: str = "task: sentence similarity | query: "
     ## @brief Selecciona el modelo remoto de embeddings.
     # @details Sus vectores deben ser compatibles con embedding_dim y los índices del almacén.
-    embedding_model: str = "jina-embeddings-v5-text-small"
+    embedding_model: str = "google/embeddinggemma-2"
     ## @brief Fija el número de componentes de los vectores y del esquema vectorial.
     # @details Las respuestas remotas con otra longitud se rechazan y dejan contenido pendiente de
     # vectorización.
     # @note Cambiarlo no convierte los vectores ni las tablas existentes.
-    embedding_dim: int = 1024
+    embedding_dim: int = 768
     ## @brief Fija el tiempo de espera de httpx para vectorizar, en segundos.
     # @details Los fallos HTTP dejan contenido pendiente para reintentar después.
     embedding_timeout_s: float = 30.0

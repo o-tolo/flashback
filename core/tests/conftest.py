@@ -31,7 +31,7 @@ class FakeEmbedder:
                 out.append(self.vectors[t])
             else:
                 digest = hashlib.sha256(t.encode()).digest()
-                out.append([b / 255.0 for b in digest[:32]] + [0.0] * 992)
+                out.append([b / 255.0 for b in digest[:32]] + [0.0] * 736)
         return out
 
 

@@ -170,7 +170,7 @@ def test_corrected_statement_refreshes_existing_vector(client, session, settings
     from flashback_core.services.dedup import insert_question_vector
     embedder.up = True
     qid, jid, _, _ = flagged_question(client, session, settings)
-    insert_question_vector(session, qid, [1.0] + [0.0] * 1023)
+    insert_question_vector(session, qid, [1.0] + [0.0] * 767)
     session.commit()
     fix = send(client, jid, flag_decision(qid, True, "ambiguous"))["fix_jobs"][0]
     corrected = deepcopy(QUESTION)

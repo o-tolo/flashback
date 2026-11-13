@@ -1,0 +1,720 @@
+## @file nodes.py
+# @brief Grafo de conocimiento: extracción, duplicados, verificación, stubs, adopción y preguntas por nodo.
+
+"""Pipeline del grafo de conocimiento (docs/GRAFO.md).
+
+Orden de coste creciente (cada paso descarta candidatos antes de que el siguiente gaste tokens):
+
+    extract_nodes (LLM) → duplicado exacto y comprobaciones mecánicas (sin LLM)
+    → embeddings + juez solo por encima del umbral T (judge_nodes) → verify_nodes (LLM)
+    → aplicar aristas, sujetos y stubs → adopt_stub (LLM) → node_question (LLM) → verify_questions.
+
+El estado intermedio de un candidato vive en `Node.draft["stage"]`: new → judging → verifying → done.
+Las aristas no se aplican hasta que el nodo se verifica: un nodo alucinado no puede crear relaciones.
+"""
+
+import re
+import unicodedata
+
+from sqlalchemy import select, text
+
+from ..models import (DocumentChunk, Job, Node, NodeAlias, NodeEdge, NodeEvidence, NodeSubject, Question, Verification,
+                      utcnow)
+
+SEMANTIC_TO_KIND = {"definition": "concept", "property": "concept", "procedure": "procedure",
+                    "comparison": "relation", "formula": "application", "fact": "concept"}
+_ARTICLES = frozenset(("el", "la", "los", "las", "un", "una", "o", "a", "os", "as", "the"))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Normalización
+# ---------------------------------------------------------------------------------------------------------------------
+
+def norm(value: str) -> str:
+    """Normalización de duplicado exacto: NFKC, minúsculas y espacios colapsados."""
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", value or "")).strip().lower()
+
+
+def entity_key(value: str) -> str:
+    """Clave de nombre de entidad: sin tildes, signos ni artículos iniciales («El perceptrón» = «perceptron»)."""
+    plain = unicodedata.normalize("NFKD", norm(value))
+    plain = "".join(ch for ch in plain if not unicodedata.combining(ch))
+    tokens = re.findall(r"[\w*+#.\-]+", plain)
+    while len(tokens) > 1 and tokens[0] in _ARTICLES:
+        tokens.pop(0)
+    return " ".join(tokens)
+
+
+def squash(value: str) -> str:
+    """Normalización de la comprobación de citas: sin énfasis Markdown, espacios colapsados y minúsculas."""
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", re.sub(r"[*_`]", "", value or ""))).strip().lower()
+
+
+def quote_in(quote: str, content: str) -> bool:
+    return bool(quote and quote.strip()) and squash(quote) in squash(content)
+
+
+def embed_text(node: Node) -> str:
+    return f"{node.name}: {node.claim}" if node.claim else node.name
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Índice de entidades (nombre exacto y alias)
+# ---------------------------------------------------------------------------------------------------------------------
+
+class EntityIndex:
+    """Resuelve un nombre a un nodo por clave de entidad exacta o alias (sin LLM ni embeddings)."""
+
+    def __init__(self, session):
+        self.session = session
+        self.by_key: dict[str, Node] = {}
+        rows = session.scalars(select(Node).where(Node.status.in_(("active", "stub", "candidate")))
+                               .order_by(Node.created_at, Node.id))
+        for node in rows:
+            self.add(node)
+        for alias in session.scalars(select(NodeAlias)):
+            node = session.get(Node, alias.node_id)
+            if node is not None and node.status in ("active", "stub", "candidate"):
+                self.by_key.setdefault(entity_key(alias.alias), node)
+
+    def add(self, node: Node) -> None:
+        priority = {"active": 0, "stub": 1, "candidate": 2}
+        key = entity_key(node.name)
+        current = self.by_key.get(key)
+        if current is None or priority[node.status] < priority[current.status]:
+            self.by_key[key] = node
+
+    def find(self, name: str, exclude: str | None = None) -> Node | None:
+        node = self.by_key.get(entity_key(name))
+        return node if node is not None and node.id != exclude else None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Aristas
+# ---------------------------------------------------------------------------------------------------------------------
+
+def would_cycle(session, parent_id: str, child_id: str) -> bool:
+    """True si añadir parent→child cierra un ciclo: el padre ya depende, directa o indirectamente, del hijo."""
+    session.flush()
+    seen, frontier = set(), [child_id]
+    while frontier:
+        current = frontier.pop()
+        if current == parent_id:
+            return True
+        if current in seen:
+            continue
+        seen.add(current)
+        frontier.extend(session.scalars(select(NodeEdge.child_id).where(NodeEdge.parent_id == current,
+                                                                      NodeEdge.type == "requires")))
+    return False
+
+
+def add_edge(session, parent_id: str, child_id: str, kind: str, run_id: int | None) -> bool:
+    """Crea la arista si no existe y, en `requires`, si no cierra un ciclo. related/contradicts son simétricas."""
+    if parent_id == child_id:
+        return False
+    if kind in ("related", "contradicts"):
+        parent_id, child_id = sorted((parent_id, child_id))
+    if session.get(NodeEdge, (parent_id, child_id, kind)) is not None:
+        return False
+    if kind == "requires" and would_cycle(session, parent_id, child_id):
+        return False
+    session.add(NodeEdge(parent_id=parent_id, child_id=child_id, type=kind, run_id=run_id))
+    return True
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Vectores y vecinos
+# ---------------------------------------------------------------------------------------------------------------------
+
+def insert_node_vector(session, node_id: str, embedding) -> None:
+    session.execute(text("DELETE FROM vec_nodes WHERE node_id=:id"), {"id": node_id})
+    session.execute(text("INSERT INTO vec_nodes (node_id, embedding) VALUES (:id, :vec)"),
+                    {"id": node_id, "vec": str(embedding)})
+
+
+def node_vector(session, node_id: str):
+    return session.execute(text("SELECT embedding FROM vec_nodes WHERE node_id=:id LIMIT 1"), {"id": node_id}).scalar()
+
+
+def similarity(session, a: str, b: str) -> float | None:
+    vector = node_vector(session, a)
+    if vector is None:
+        return None
+    row = session.execute(text("SELECT vec_distance_cosine(embedding, :vec) FROM vec_nodes WHERE node_id=:id"),
+                          {"vec": vector, "id": b}).scalar()
+    return None if row is None else 1.0 - row
+
+
+def find_neighbors(session, node: Node, settings) -> list[dict]:
+    """Nodos anteriores (activos o candidatos de otra ejecución) cuyo claim supera el umbral T, con tope k."""
+    vector = node_vector(session, node.id)
+    if vector is None:
+        return []
+    rows = session.execute(text(
+        "SELECT v.node_id, vec_distance_cosine(v.embedding, :vec) AS distance FROM vec_nodes v "
+        "JOIN nodes x ON x.id=v.node_id WHERE x.status IN ('active','candidate') AND v.node_id<>:me "
+        "AND (x.run_id IS NULL OR :run IS NULL OR x.run_id<>:run) AND x.created_at<=:created "
+        "ORDER BY distance, x.id LIMIT 50"),
+        {"vec": vector, "me": node.id, "run": node.run_id, "created": node.created_at}).fetchall()
+    found = {row[0]: 1.0 - row[1] for row in rows if 1.0 - row[1] >= settings.node_judge_threshold}
+    for other_id in (node.draft or {}).get("same_name", []):  # mismo nombre: siempre al juez
+        other = session.get(Node, other_id)
+        if other is not None and other.status in ("active", "candidate") and other_id not in found:
+            sim = similarity(session, node.id, other_id)
+            found[other_id] = sim if sim is not None else 0.0
+    ordered = sorted(found.items(), key=lambda item: (-item[1], item[0]))[:settings.node_judge_max_candidates]
+    return [{"id": other_id, "name": session.get(Node, other_id).name, "claim": session.get(Node, other_id).claim,
+             "semantic_type": session.get(Node, other_id).semantic_type, "similarity": round(sim, 4)}
+            for other_id, sim in ordered]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Trabajos
+# ---------------------------------------------------------------------------------------------------------------------
+
+def extraction_payload(document, chunk, settings) -> dict:
+    return {"heading_path": chunk.heading_path, "content": chunk.content, "language": document.language,
+            "part": chunk.part, "parts": chunk.parts, "max_nodes": settings.node_max_per_chunk}
+
+
+def enqueue_extraction(session, chunk: DocumentChunk, settings, force: bool = False) -> int | None:
+    """Encola la extracción de un chunk; idempotente salvo `force`. Devuelve el id del trabajo o None si se omite."""
+    pending = session.scalar(select(Job.id).where(Job.type == "extract_nodes", Job.chunk_id == chunk.id,
+                                                  Job.invalidated_at.is_(None), Job.status.in_(["pending", "claimed"])).limit(1))
+    if pending is not None:
+        return None
+    if not force and session.scalar(select(Job.id).where(Job.type == "extract_nodes", Job.chunk_id == chunk.id,
+                                                         Job.status == "done").limit(1)):
+        return None
+    job = Job(type="extract_nodes", profile="generate", course_id=chunk.document.course_id, chunk_id=chunk.id,
+              priority=settings.priority_bulk, payload=extraction_payload(chunk.document, chunk, settings))
+    session.add(job)
+    session.flush()
+    return job.id
+
+
+def enqueue_course_extraction(session, course_id: int, settings, limit: int | None = None, force: bool = False) -> list[int]:
+    from ..models import Document
+    chunks = session.scalars(select(DocumentChunk).join(Document, Document.id == DocumentChunk.document_id).where(
+        Document.course_id == course_id, Document.deleted_at.is_(None), DocumentChunk.retired_at.is_(None))
+        .order_by(Document.id, DocumentChunk.ordinal))
+    jobs = []
+    for chunk in chunks:
+        if limit is not None and len(jobs) >= limit:
+            break
+        job_id = enqueue_extraction(session, chunk, settings, force)
+        if job_id is not None:
+            jobs.append(job_id)
+    return jobs
+
+
+def fragment_of(chunk) -> dict:
+    return {"chunk_id": chunk.id, "heading_path": chunk.heading_path, "content": chunk.content,
+            "language": chunk.document.language}
+
+
+def verify_item(session, node: Node) -> dict:
+    """Entrada de verificación de un nodo, o de la propuesta de adopción guardada en su draft."""
+    proposal = (node.draft or {}).get("adopted") or {}
+    evidence = proposal.get("evidence") or [{"kind": e.kind, "quote": e.quote} for e in node.evidence if e.retired_at is None]
+    if proposal.get("provenance") in ("inferred", "external"):
+        evidence = [{"kind": "child", "claim": c["claim"], "quote": c["quote"]} for c in proposal.get("children", [])]
+    return {"id": node.id, "name": node.name, "claim": proposal.get("claim", node.claim),
+            "semantic_type": proposal.get("semantic_type", node.semantic_type),
+            "provenance": proposal.get("provenance", node.provenance), "evidence": evidence}
+
+
+def enqueue_node_verification(session, nodes: list[Node], settings) -> list[int]:
+    """Un trabajo verify_nodes por fragmento; los nodos sin fragmento (adopción) van juntos."""
+    groups: dict[int | None, list[Node]] = {}
+    for node in nodes:
+        chunk_id = ((node.draft or {}).get("adopted") or {}).get("chunk_id", node.chunk_id)
+        groups.setdefault(chunk_id, []).append(node)
+    jobs = []
+    for chunk_id, group in groups.items():
+        chunk = session.get(DocumentChunk, chunk_id) if chunk_id else None
+        job = Job(type="verify_nodes", profile="verify", course_id=group[0].course_id, chunk_id=chunk_id,
+                  priority=settings.priority_judge,
+                  payload={"fragment": fragment_of(chunk) if chunk is not None else None,
+                           "nodes": [verify_item(session, n) for n in group]})
+        session.add(job)
+        session.flush()
+        jobs.append(job.id)
+    return jobs
+
+
+def enqueue_judgement(session, items: list[dict], course_id, settings) -> int | None:
+    if not items:
+        return None
+    job = Job(type="judge_nodes", profile="verify", course_id=course_id, priority=settings.priority_judge,
+              payload={"items": items})
+    session.add(job)
+    session.flush()
+    return job.id
+
+
+def advance_candidates(session, settings, embedder) -> dict:
+    """Vectoriza los candidatos nuevos, busca vecinos y encola juez o verificación. Idempotente y reintentable."""
+    new = [n for n in session.scalars(select(Node).where(Node.status == "candidate").order_by(Node.created_at, Node.id))
+           if (n.draft or {}).get("stage") == "new"]
+    if not new:
+        return {}
+    missing = [n for n in new if n.embedded_at is None]
+    if missing:
+        vectors = embedder.embed([embed_text(n) for n in missing])
+        if vectors is None:
+            return {"pending_embeddings": len(missing)}
+        for node, vector in zip(missing, vectors):
+            insert_node_vector(session, node.id, vector)
+            node.embedded_at = utcnow()
+        session.flush()
+    judge, verify = [], []
+    for node in new:
+        neighbors = find_neighbors(session, node, settings)
+        if neighbors:
+            node.draft = {**node.draft, "stage": "judging"}
+            judge.append({"id": node.id, "candidate": {"name": node.name, "claim": node.claim,
+                          "semantic_type": node.semantic_type, "subjects": [s.name for s in node.subjects]},
+                          "neighbors": neighbors})
+        else:
+            node.draft = {**node.draft, "stage": "verifying"}
+            verify.append(node)
+    by_course: dict[int | None, list[dict]] = {}
+    for item in judge:
+        by_course.setdefault(session.get(Node, item["id"]).course_id, []).append(item)
+    judge_jobs = [enqueue_judgement(session, items, course, settings) for course, items in by_course.items()]
+    return {"judge_jobs": judge_jobs, "verify_jobs": enqueue_node_verification(session, verify, settings)}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Resultados
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _validation_error():
+    from .results import ResultValidationError
+    return ResultValidationError
+
+
+def process_extract_nodes(session, job, output, settings, embedder, run):
+    from .results import ResultValidationError
+    chunk = session.get(DocumentChunk, job.chunk_id) if job.chunk_id else None
+    if chunk is None or chunk.retired_at is not None or chunk.document.deleted_at is not None:
+        raise ResultValidationError("chunk origen ya no existe")
+    if job.invalidated_at is not None or job.payload.get("content") != chunk.content:
+        raise ResultValidationError("versión del origen del trabajo ya no es vigente")
+    index = {norm(n.claim): n for n in session.scalars(select(Node).where(Node.status.in_(("active", "candidate", "stub")),
+                                                                         Node.claim.is_not(None)))}
+    names = {}
+    for node in session.scalars(select(Node).where(Node.status.in_(("active", "candidate")))):
+        names.setdefault(entity_key(node.name), []).append(node.id)
+    created, duplicates, rejected = [], [], []
+    for item in output["nodes"]:
+        name, claim, quote = item["name"].strip(), item["claim"].strip(), item["quote"].strip()
+        base = dict(name=name, claim=claim, semantic_type=item["semantic_type"], run_id=run.id,
+                    course_id=job.course_id, chunk_id=chunk.id)
+        if not quote_in(quote, chunk.content):
+            node = Node(**base, status="rejected", reject_reason="quote_not_in_source",
+                        draft={"quote": quote})
+            session.add(node)
+            rejected.append(node)
+            continue
+        same_claim = index.get(norm(claim))
+        if same_claim is not None:
+            node = Node(**base, status="duplicate", duplicate_of=same_claim.id, reject_reason="exact")
+            session.add(node)
+            session.flush()
+            _learn_from_duplicate(session, node, same_claim, quote, chunk, run.id)
+            duplicates.append(node)
+            continue
+        node = Node(**base, status="candidate", provenance="text",
+                    draft={"stage": "new", "requires": [r.strip() for r in item["requires"] if r.strip()],
+                           "same_name": names.get(entity_key(name), [])})
+        session.add(node)
+        session.flush()
+        session.add(NodeEvidence(node_id=node.id, chunk_id=chunk.id, quote=quote, kind="text", run_id=run.id,
+                                 locator=chunk.heading_path))
+        for subject in dict.fromkeys(s.strip() for s in item["subjects"] if s.strip()):
+            session.add(NodeSubject(node_id=node.id, name=subject))
+        index[norm(claim)] = node
+        names.setdefault(entity_key(name), []).append(node.id)
+        created.append(node)
+    session.flush()
+    advance = advance_candidates(session, settings, embedder)
+    return {"created": [n.id for n in created], "duplicates": [n.id for n in duplicates],
+            "rejected": [n.id for n in rejected], "skipped_reason": output.get("skipped_reason"), **advance}
+
+
+def _learn_from_duplicate(session, duplicate: Node, kept: Node, quote: str | None, chunk, run_id) -> None:
+    """El nodo nuevo se descarta, pero su nombre se aprende como alias y su cita como evidencia del existente."""
+    if entity_key(duplicate.name) != entity_key(kept.name) and not any(
+            entity_key(a.alias) == entity_key(duplicate.name) for a in kept.aliases):
+        session.add(NodeAlias(node_id=kept.id, alias=duplicate.name, origin="learned"))
+    if quote and chunk is not None and not any(e.chunk_id == chunk.id and e.quote == quote for e in kept.evidence):
+        session.add(NodeEvidence(node_id=kept.id, chunk_id=chunk.id, quote=quote, kind="text", run_id=run_id,
+                                 locator=chunk.heading_path))
+    if kept.provenance != "text" and quote:
+        kept.provenance = "text"  # evidencia textual nueva: el padre adoptivo pierde la etiqueta
+
+
+def process_judge_nodes(session, job, output, settings, embedder, run):
+    from .results import ResultConflictError
+    payload = {item["id"]: item for item in job.payload["items"]}
+    nodes = {nid: session.get(Node, nid) for nid in payload}
+    if any(n is None or n.status != "candidate" or (n.draft or {}).get("stage") != "judging" for n in nodes.values()):
+        raise ResultConflictError("los candidatos ya no esperan este juicio")
+    verify, outcomes = [], {}
+    for item in output["items"]:
+        node = nodes[item["id"]]
+        verdicts = {v["neighbor_id"]: v["v"] for v in item["verdicts"]}
+        outcomes[node.id] = verdicts
+        same = next((nid for nid, v in verdicts.items() if v == "same"), None)
+        if same is not None:
+            kept = session.get(Node, same)
+            node.status, node.duplicate_of, node.reject_reason = "duplicate", kept.id, "judge"
+            node.draft = {**node.draft, "stage": "done", "verdicts": verdicts}
+            quote = next((e.quote for e in node.evidence), None)
+            chunk = session.get(DocumentChunk, node.chunk_id) if node.chunk_id else None
+            _learn_from_duplicate(session, node, kept, quote, chunk, run.id)
+            continue
+        edges = []
+        for neighbor_id, v in verdicts.items():
+            edges.append({"type": {"distinct": "related", "detail_of": "requires", "parent_of": "requires",
+                                   "contradicts": "contradicts"}[v], "other": neighbor_id, "verdict": v})
+        node.draft = {**node.draft, "stage": "verifying", "edges": edges, "verdicts": verdicts}
+        verify.append(node)
+    session.flush()
+    verify_jobs = enqueue_node_verification(session, verify, settings)
+    return {"judged": outcomes, "verify_jobs": verify_jobs, "adopt_jobs": maybe_adopt(session, settings, job.id)}
+
+
+def _resolve_entity(session, index: EntityIndex, name: str, origin: Node, run_id) -> Node:
+    """Resuelve un nombre a un nodo existente o crea un stub que sostenga las aristas hasta su adopción."""
+    found = index.find(name, exclude=origin.id)
+    if found is not None:
+        return found
+    stub = Node(name=name.strip(), status="stub", provenance="text", course_id=origin.course_id, run_id=run_id,
+                draft={"adoption": "pending"})
+    session.add(stub)
+    session.flush()
+    index.add(stub)
+    return stub
+
+
+def _fill_stub(session, stub: Node, node: Node) -> Node:
+    """Un nodo que define la entidad rellena el stub existente en lugar de crear otro nodo."""
+    if entity_key(node.name) != entity_key(stub.name):
+        session.add(NodeAlias(node_id=stub.id, alias=node.name, origin="learned"))
+    stub.claim, stub.semantic_type, stub.status = node.claim, node.semantic_type, "active"
+    stub.provenance, stub.run_id, stub.chunk_id, stub.course_id = "text", node.run_id, node.chunk_id, node.course_id
+    stub.embedded_at = node.embedded_at
+    stub.draft = {"stage": "done", "filled_from": node.id}
+    for evidence in list(node.evidence):
+        evidence.node_id = stub.id
+    session.flush()
+    session.execute(text("INSERT INTO vec_nodes (node_id, embedding) SELECT :new, embedding FROM vec_nodes WHERE node_id=:old"),
+                    {"new": stub.id, "old": node.id})
+    session.execute(text("DELETE FROM vec_nodes WHERE node_id=:old"), {"old": node.id})
+    node.status, node.duplicate_of, node.reject_reason = "duplicate", stub.id, "filled_stub"
+    node.draft = {"stage": "done"}
+    return stub
+
+
+def activate_node(session, node: Node, index: EntityIndex, settings, run_id) -> Node:
+    """Aplica un nodo verificado: rellena un stub o pasa a active, y después aristas, sujetos y juicio."""
+    draft = node.draft or {}
+    target = node
+    stub = index.find(node.name, exclude=node.id)
+    if stub is not None and stub.status == "stub" and not node.subjects:
+        target = _fill_stub(session, stub, node)
+        index.add(target)
+    else:
+        node.status = "active"
+        node.draft = {**draft, "stage": "done"}
+        index.add(node)
+    for name in draft.get("requires", []):
+        parent = index.find(name, exclude=target.id)
+        if parent is not None:
+            add_edge(session, parent.id, target.id, "requires", run_id)
+    for subject in node.subjects:
+        parent = _resolve_entity(session, index, subject.name, target, run_id)
+        subject.resolved_node_id = parent.id
+        add_edge(session, parent.id, target.id, "requires", run_id)
+    for edge in draft.get("edges", []):
+        other = session.get(Node, edge["other"])
+        if other is None or other.status not in ("active", "candidate", "stub"):
+            continue
+        if edge["verdict"] == "parent_of":
+            add_edge(session, target.id, other.id, "requires", run_id)
+        elif edge["verdict"] == "detail_of":
+            add_edge(session, other.id, target.id, "requires", run_id)
+        else:
+            add_edge(session, target.id, other.id, edge["type"], run_id)
+    session.flush()
+    return target
+
+
+def enqueue_node_question(session, node: Node, settings) -> int | None:
+    if node.status != "active" or not node.claim or node.chunk_id is None:
+        return None
+    if session.scalar(select(Question.id).where(Question.node_id == node.id, Question.type == "mcq").limit(1)):
+        return None
+    if session.scalar(select(Job.id).where(Job.type == "node_question", Job.invalidated_at.is_(None),
+                                           Job.status.in_(["pending", "claimed"]),
+                                           Job.payload["node_id"].as_string() == node.id).limit(1)):
+        return None
+    job = Job(type="node_question", profile="generate", course_id=node.course_id, chunk_id=node.chunk_id,
+              priority=settings.priority_bulk, payload={"node_id": node.id})
+    session.add(job)
+    session.flush()
+    return job.id
+
+
+def node_question_input(session, job) -> dict:
+    """Entrada de node_question, calculada al reclamar: claim y cita del nodo y claims de sus padres inmediatos."""
+    node = session.get(Node, job.payload["node_id"])
+    chunk = session.get(DocumentChunk, job.chunk_id) if job.chunk_id else None
+    if node is None or chunk is None:
+        return dict(job.payload)
+    parents = [session.get(Node, e.parent_id) for e in session.scalars(
+        select(NodeEdge).where(NodeEdge.child_id == node.id, NodeEdge.type == "requires"))]
+    quote = next((e.quote for e in node.evidence if e.quote and e.retired_at is None), None)
+    return {"node": {"id": node.id, "name": node.name, "claim": node.claim, "quote": quote,
+                     "semantic_type": node.semantic_type, "provenance": node.provenance},
+            "parents": [{"name": p.name, "claim": p.claim} for p in parents if p is not None and p.claim],
+            "language": chunk.document.language, "heading_path": chunk.heading_path}
+
+
+def process_verify_nodes(session, job, output, settings, embedder, run):
+    from .results import ResultConflictError, ResultValidationError
+    ids = [n["id"] for n in job.payload["nodes"]]
+    received = [item["id"] for item in output["items"]]
+    if len(received) != len(ids) or set(received) != set(ids) or len(set(received)) != len(received):
+        raise ResultValidationError("verificación inválida", ["items debe contener todos los ids exactamente una vez"])
+    for item in output["items"]:
+        if (item["v"] == "ok") != (item["c"] is None):
+            raise ResultValidationError("verificación inválida", ["ok requiere categoría nula y bad requiere categoría"])
+    nodes = {nid: session.get(Node, nid) for nid in ids}
+    waiting = all(n is not None and ((n.status == "candidate" and (n.draft or {}).get("stage") == "verifying")
+                                     or (n.status == "stub" and (n.draft or {}).get("adopted"))) for n in nodes.values())
+    if not waiting:
+        raise ResultConflictError("los nodos ya no esperan esta verificación")
+    index = EntityIndex(session)
+    activated, rejected, questions = [], [], []
+    ok_items = []
+    for item in output["items"]:
+        node = nodes[item["id"]]
+        origin = session.get(DocumentChunk, node.chunk_id) if node.chunk_id else None
+        session.add(Verification(target_kind="node", target_id=node.id, verdict=item["v"], category=item["c"],
+                                 reviewer=f"{run.backend}:{run.model}", run_id=run.id, job_id=job.id,
+                                 document_id=origin.document_id if origin is not None else None,
+                                 heading_path=origin.heading_path if origin is not None else None))
+        if item["v"] == "bad":
+            if node.status == "stub":
+                node.draft = {**node.draft, "adoption": "failed", "adopted": None, "failed_category": item["c"]}
+            else:
+                node.status, node.reject_reason = "rejected", item["c"]
+                node.draft = {**(node.draft or {}), "stage": "done"}
+            rejected.append(node.id)
+        else:
+            ok_items.append(node)
+    for node in ok_items:
+        if node.status == "stub":
+            _apply_adoption(session, node, run.id)
+            node.draft = {**node.draft, "adoption": "done", "adopted": None}
+            target = node
+            index.add(node)
+        else:
+            target = activate_node(session, node, index, settings, run.id)
+        activated.append(target.id)
+    for node_id in activated:
+        node = session.get(Node, node_id)
+        job_id = enqueue_node_question(session, node, settings)
+        if job_id:
+            questions.append(job_id)
+    session.flush()
+    embed_new_active(session, embedder, [session.get(Node, i) for i in activated])
+    adoption = maybe_adopt(session, settings, exclude_job_id=job.id)
+    return {"activated": activated, "rejected": rejected, "question_jobs": questions, "adopt_jobs": adoption}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Adopción de stubs
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _children(session, node: Node) -> list[Node]:
+    return [session.get(Node, e.child_id) for e in session.scalars(
+        select(NodeEdge).where(NodeEdge.parent_id == node.id, NodeEdge.type == "requires"))]
+
+
+def maybe_adopt(session, settings, exclude_job_id: int | None = None) -> list[int]:
+    """Encola la adopción de los stubs pendientes cuando ya no quedan trabajos de nodos en curso.
+
+    El trabajo que está entregando su resultado sigue `claimed` hasta que el Core lo acepta: se excluye.
+    """
+    busy = session.scalar(select(Job.id).where(Job.type.in_(("extract_nodes", "judge_nodes", "verify_nodes")),
+                                               Job.status.in_(["pending", "claimed"]),
+                                               Job.id != (exclude_job_id or 0)).limit(1))
+    pending_nodes = session.scalar(select(Node.id).where(Node.status == "candidate").limit(1))
+    if busy is not None or pending_nodes is not None:
+        return []
+    jobs = []
+    for stub in session.scalars(select(Node).where(Node.status == "stub").order_by(Node.created_at, Node.id)):
+        if (stub.draft or {}).get("adoption") != "pending":
+            continue
+        children = [c for c in _children(session, stub) if c is not None and c.status == "active" and c.claim]
+        if not children:
+            continue
+        job = enqueue_adoption(session, stub, children, settings)
+        if job is not None:
+            jobs.append(job)
+    return jobs
+
+
+def enqueue_adoption(session, stub: Node, children: list[Node], settings) -> int | None:
+    first = next((c for c in children if c.chunk_id), None)
+    if first is None:
+        return None
+    document = session.get(DocumentChunk, first.chunk_id).document
+    key = entity_key(stub.name)
+    section = None
+    for chunk in sorted((c for c in document.chunks if c.retired_at is None), key=lambda c: (c.ordinal, c.id)):
+        leaf = chunk.heading_path.split(" > ")[-1] if chunk.heading_path else ""
+        if entity_key(leaf) == key or (key and key in entity_key(leaf).split()):
+            section = chunk
+            break
+    kids = []
+    for child in children[:6]:
+        quote = next((e.quote for e in child.evidence if e.quote), None)
+        kids.append({"name": child.name, "claim": child.claim, "quote": quote})
+    payload = {"stub": {"id": stub.id, "name": stub.name}, "children": kids,
+               "section": None if section is None else {"chunk_id": section.id, "heading_path": section.heading_path,
+                                                       "content": section.content},
+               "allow_external": bool(settings.graph_external_parents), "language": document.language}
+    job = Job(type="adopt_stub", profile="generate", course_id=stub.course_id, chunk_id=first.chunk_id,
+              priority=settings.priority_bulk, payload=payload)
+    session.add(job)
+    stub.draft = {**(stub.draft or {}), "adoption": "queued", "first_chunk_id": first.chunk_id}
+    session.flush()
+    return job.id
+
+
+def process_adopt_stub(session, job, output, settings, embedder, run):
+    from .results import ResultConflictError
+    stub = session.get(Node, job.payload["stub"]["id"])
+    if stub is None or stub.status != "stub":
+        raise ResultConflictError("el stub ya no espera adopción")
+    result = output["result"]
+    section = job.payload.get("section")
+    if result == "external" and not settings.graph_external_parents:
+        result = "none"
+    if result == "text" and not (section and quote_in(output.get("quote") or "", section["content"])):
+        result = "none"  # la cita no figura en la sección: no se acepta (ni se degrada a otra fuente)
+    if result in ("text", "inferred", "external") and not (output.get("claim") or "").strip():
+        result = "none"
+    if result == "none":
+        stub.draft = {**(stub.draft or {}), "adoption": "none"}
+        return {"stub": stub.id, "result": "none"}
+    chunk_id = section["chunk_id"] if result == "text" else stub.draft.get("first_chunk_id")
+    stub.draft = {**stub.draft, "adoption": "verifying", "adopted": {
+        "claim": output["claim"].strip(), "semantic_type": output.get("semantic_type") or "definition",
+        "provenance": result, "chunk_id": chunk_id, "quote": (output.get("quote") or "").strip() or None,
+        "children": job.payload["children"], "run_id": run.id,
+        "evidence": [{"kind": "text", "quote": (output.get("quote") or "").strip()}] if result == "text" else None}}
+    session.flush()
+    return {"stub": stub.id, "result": result, "verify_jobs": enqueue_node_verification(session, [stub], settings)}
+
+
+def _apply_adoption(session, stub: Node, run_id) -> None:
+    proposal = stub.draft["adopted"]
+    stub.claim, stub.semantic_type, stub.provenance = proposal["claim"], proposal["semantic_type"], proposal["provenance"]
+    stub.status, stub.chunk_id, stub.run_id = "active", proposal["chunk_id"], proposal.get("run_id") or run_id
+    chunk = session.get(DocumentChunk, proposal["chunk_id"]) if proposal["chunk_id"] else None
+    stub.course_id = stub.course_id or (chunk.document.course_id if chunk else None)
+    session.add(NodeEvidence(node_id=stub.id, chunk_id=proposal["chunk_id"], quote=proposal.get("quote"),
+                             kind=proposal["provenance"], run_id=stub.run_id,
+                             locator=chunk.heading_path if chunk else ""))
+    session.flush()
+
+
+def embed_new_active(session, embedder, nodes: list[Node]) -> None:
+    """Vectoriza los nodos adoptados (los extraídos ya llegaron con vector)."""
+    missing = [n for n in nodes if n.embedded_at is None and n.claim]
+    if not missing:
+        return
+    vectors = embedder.embed([embed_text(n) for n in missing])
+    if vectors is None:
+        return
+    for node, vector in zip(missing, vectors):
+        insert_node_vector(session, node.id, vector)
+        node.embedded_at = utcnow()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Pregunta por nodo
+# ---------------------------------------------------------------------------------------------------------------------
+
+def process_node_question(session, job, output, settings, embedder, run):
+    from .questions import create_reviewable_question
+    from .results import ResultConflictError, ResultValidationError
+    from .validation import validate_questions
+    from .verification import enqueue_verification
+    node = session.get(Node, job.payload["node_id"])
+    if node is None or node.status != "active":
+        raise ResultConflictError("el nodo ya no está activo")
+    if session.scalar(select(Question.id).where(Question.node_id == node.id, Question.type == "mcq").limit(1)):
+        raise ResultConflictError("el nodo ya tiene pregunta")
+    chunk = session.get(DocumentChunk, job.chunk_id) if job.chunk_id else None
+    if chunk is None or chunk.retired_at is not None or chunk.document.deleted_at is not None:
+        raise ResultValidationError("chunk origen ya no existe")
+    question = {**output["question"], "kind": SEMANTIC_TO_KIND.get(node.semantic_type or "fact", "concept"), "difficulty": 2}
+    payloads, errors = validate_questions({"questions": [question], "skipped_reason": None,
+                                           "journal_entry": output["journal_entry"]}, 1, settings)
+    if errors:
+        raise ResultValidationError("pregunta inválida", errors)
+    created = create_reviewable_question(
+        session, course_id=node.course_id or job.course_id, chunk_id=chunk.id, run_id=run.id, node_id=node.id,
+        source_document_id=chunk.document_id, payload=payloads[0], status="pending_verification")
+    if node.provenance == "text":
+        verify = enqueue_verification(session, job, chunk, [created], [], 0, settings)
+        return {"question": created.id, "verify_job_id": verify.id if verify else None}
+    # Padre adoptivo (inferido/externo): el nodo ya se verificó contra la evidencia de sus hijos y el fragmento no
+    # lo define, así que la verificación contra el fragmento no aplica. Se activa con la etiqueta de atención.
+    created.status = "active"
+    session.add(Verification(target_kind="question", target_id=created.id, verdict="ok", reviewer="core:node",
+                             run_id=run.id, job_id=job.id, document_id=chunk.document_id))
+    return {"question": created.id, "activated": True}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Salud del grafo
+# ---------------------------------------------------------------------------------------------------------------------
+
+def reset_questions(session) -> int:
+    """Borra las preguntas anteriores al grafo (D15). El llamador hace la copia de seguridad antes."""
+    count = session.execute(text("SELECT COUNT(*) FROM questions")).scalar()
+    for table in ("question_flags", "review_logs", "question_states", "vec_questions", "questions"):
+        session.execute(text(f"DELETE FROM {table}"))
+    return count
+
+
+def graph_stats(session) -> dict:
+    """Métricas de forma del grafo, solo con SQL."""
+    def one(sql):
+        return session.execute(text(sql)).scalar() or 0
+    stats = {"nodes_by_status": dict(session.execute(text("SELECT status, COUNT(*) FROM nodes GROUP BY status")).fetchall()),
+             "provenance": dict(session.execute(text("SELECT provenance, COUNT(*) FROM nodes WHERE status='active' GROUP BY provenance")).fetchall()),
+             "semantic_types": dict(session.execute(text("SELECT semantic_type, COUNT(*) FROM nodes WHERE status='active' GROUP BY semantic_type")).fetchall()),
+             "edges": dict(session.execute(text("SELECT type, COUNT(*) FROM node_edges GROUP BY type")).fetchall()),
+             "orphans": one("SELECT COUNT(*) FROM nodes n WHERE n.status='active' AND NOT EXISTS (SELECT 1 FROM node_edges e WHERE e.child_id=n.id AND e.type='requires')"),
+             "roots_with_children": one("SELECT COUNT(DISTINCT parent_id) FROM node_edges WHERE type='requires'"),
+             "leaves": one("SELECT COUNT(*) FROM nodes n WHERE n.status='active' AND NOT EXISTS (SELECT 1 FROM node_edges e WHERE e.parent_id=n.id AND e.type='requires')"),
+             "questions_with_node": one("SELECT COUNT(*) FROM questions WHERE node_id IS NOT NULL AND status='active'"),
+             "duplicates_by_reason": dict(session.execute(text("SELECT reject_reason, COUNT(*) FROM nodes WHERE status='duplicate' GROUP BY reject_reason")).fetchall()),
+             "rejected_by_reason": dict(session.execute(text("SELECT reject_reason, COUNT(*) FROM nodes WHERE status='rejected' GROUP BY reject_reason")).fetchall()),
+             "single_source": one("SELECT COUNT(*) FROM nodes n WHERE n.status='active' AND (SELECT COUNT(*) FROM node_evidence e WHERE e.node_id=n.id AND e.retired_at IS NULL) <= 1"),
+             "multi_source": one("SELECT COUNT(*) FROM nodes n WHERE n.status='active' AND (SELECT COUNT(*) FROM node_evidence e WHERE e.node_id=n.id AND e.retired_at IS NULL) > 1"),
+             "tokens": dict(zip(("in", "out"), session.execute(text(
+                 "SELECT COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0) FROM generation_runs WHERE kind IN "
+                 "('extract_nodes','judge_nodes','verify_nodes','adopt_stub','node_question')")).fetchone()))}
+    return stats

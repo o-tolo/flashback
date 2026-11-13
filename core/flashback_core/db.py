@@ -90,6 +90,8 @@ def create_vec_tables(conn, dim: int) -> None:
     _exec(conn, f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(embedding float[{dim}])")
     _exec(conn, f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_questions USING vec0("
                 f"+question_id TEXT, embedding float[{dim}] distance=cosine)")
+    _exec(conn, f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_nodes USING vec0("
+                f"+node_id TEXT, embedding float[{dim}] distance=cosine)")
 
 
 ## @brief Retira explícitamente los índices vectoriales de preguntas y fragmentos.
@@ -97,7 +99,7 @@ def create_vec_tables(conn, dim: int) -> None:
 # @param conn Conexión SQLAlchemy o sqlite3 sobre la que se ejecutan las sentencias.
 # @note Operación destructiva para vectores; no modifica por sí misma las tablas del dominio.
 def drop_vec_tables(conn) -> None:
-    for name in ("vec_questions", "vec_chunks"):
+    for name in ("vec_questions", "vec_chunks", "vec_nodes"):
         _exec(conn, f"DROP TABLE IF EXISTS {name}")
 
 

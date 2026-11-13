@@ -15,7 +15,7 @@ from ..config import Settings
 from ..db import begin_write
 from ..deps import get_embedder, get_session, get_settings
 from ..errors import ApiError
-from ..models import Course, Job, Question, utcnow
+from ..models import NODE_JOB_TYPES, Course, Job, Question, utcnow
 from ..security import require_role
 from ..services import jobs as job_service
 from ..services.embeddings import EmbeddingClient
@@ -72,7 +72,10 @@ def _iso(value) -> str | None:
 
 def serialize_job(session: Session, job: Job, settings: Settings) -> dict:
     data = refresh_avoid(session, job, settings) if job.type == "generate_questions" else dict(job.payload)
-    if job.type not in ("journal_compact", "verify_flagged"):
+    if job.type == "node_question":
+        from ..services.nodes import node_question_input
+        data = node_question_input(session, job)
+    if job.type not in ("journal_compact", "verify_flagged", *NODE_JOB_TYPES):  # los nodos no usan el diario: ahorra tokens
         data["journal"] = journal_text(session, job.course_id)
     return {
         "job_id": job.id, "type": job.type, "profile": job.profile, "attempt": job.attempts,

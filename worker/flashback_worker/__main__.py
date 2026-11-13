@@ -13,7 +13,8 @@ from .config import Settings, load_profiles
 from .core_client import CoreClient, CoreError, CoreStopped
 from .handlers import (generate_questions, journal_compact, verify_questions, fix_question, improve_explanation,
                        build_inventory, build_outline, build_refs, build_section,
-                       build_integrate, build_fix, verify_notes, verify_flagged)
+                       build_integrate, build_fix, verify_notes, verify_flagged,
+                       extract_nodes, judge_nodes, verify_nodes, adopt_stub, node_question)
 from .profiles import JOB_PROFILES, build_backends
 from .validate import validate
 
@@ -21,7 +22,9 @@ HANDLERS = {"generate_questions": generate_questions, "journal_compact": journal
             "verify_questions": verify_questions, "fix_question": fix_question, "improve_explanation": improve_explanation,
             "build_inventory": build_inventory, "build_outline": build_outline, "build_refs": build_refs,
             "build_section": build_section, "build_integrate": build_integrate,
-            "build_fix": build_fix, "verify_notes": verify_notes, "verify_flagged": verify_flagged}
+            "build_fix": build_fix, "verify_notes": verify_notes, "verify_flagged": verify_flagged,
+            "extract_nodes": extract_nodes, "judge_nodes": judge_nodes, "verify_nodes": verify_nodes,
+            "adopt_stub": adopt_stub, "node_question": node_question}
 
 
 class Worker:

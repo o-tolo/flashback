@@ -33,6 +33,8 @@ def validate_output(job, output, settings):
     if not errors and job.type == "improve_explanation":
         errors = explanation_errors(output["explanation"], job.payload.get("statement", ""), job.payload.get("answer", ""),
                                     settings, "explanation")
+    if not errors and job.type in ("extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "node_question"):
+        errors.extend(_node_errors(job, output, settings))
     if not errors and job.type == "verify_flagged":
         expected = [q["id"] for q in job.payload["questions"]]
         actual = [item["id"] for item in output["items"]]
@@ -42,6 +44,51 @@ def validate_output(job, output, settings):
             errors.append("user_right requiere categoría si y solo si es verdadero")
     if not errors and job.type in ("build_inventory", "build_outline", "build_refs", "build_section", "build_integrate", "verify_notes"):
         errors.extend(_build_identity_errors(job, output))
+    return errors
+
+
+def _node_errors(job, output, settings):
+    """Comprobaciones deterministas de los trabajos del grafo (sin LLM)."""
+    payload, errors = job.payload, []
+    if job.type == "extract_nodes":
+        keys = [item["name"].strip().lower() for item in output["nodes"]]
+        if len(set(keys)) != len(keys):
+            errors.append("nodes: los nombres deben ser distintos")
+        if not output["nodes"] and not (output.get("skipped_reason") or "").strip():
+            errors.append("nodes: sin nodos hace falta skipped_reason")
+    elif job.type == "judge_nodes":
+        expected = {item["id"]: {n["id"] for n in item["neighbors"]} for item in payload["items"]}
+        actual = [item["id"] for item in output["items"]]
+        if set(actual) != set(expected) or len(actual) != len(set(actual)):
+            errors.append("items: debe haber un elemento por candidato exactamente una vez")
+        else:
+            for item in output["items"]:
+                got = [v["neighbor_id"] for v in item["verdicts"]]
+                if set(got) != expected[item["id"]] or len(got) != len(set(got)):
+                    errors.append(f"verdicts: {item['id']} debe juzgar cada vecino exactamente una vez")
+    elif job.type == "verify_nodes":
+        expected = [n["id"] for n in payload["nodes"]]
+        actual = [item["id"] for item in output["items"]]
+        if len(actual) != len(expected) or set(actual) != set(expected) or len(set(actual)) != len(actual):
+            errors.append("items debe contener todos los ids exactamente una vez")
+        if any((item["v"] == "ok") != (item["c"] is None) for item in output["items"]):
+            errors.append("ok requiere categoría nula y bad requiere categoría")
+    elif job.type == "adopt_stub":
+        result = output["result"]
+        if result == "none" and any(output.get(k) for k in ("claim", "quote")):
+            errors.append("none requiere claim y quote nulos")
+        if result != "none" and not (output.get("claim") or "").strip():
+            errors.append(f"{result} requiere claim")
+        if result == "text" and not (output.get("quote") or "").strip():
+            errors.append("text requiere quote literal de section")
+        if result in ("inferred", "external") and output.get("quote"):
+            errors.append(f"{result} requiere quote nula")
+        if result == "external" and not payload.get("allow_external"):
+            errors.append("external no está permitido")
+    elif job.type == "node_question":
+        question = {**output["question"], "kind": "concept", "difficulty": 2}
+        _, errors = validate_questions({"questions": [question], "skipped_reason": None,
+                                        "journal_entry": output["journal_entry"]}, 1, settings)
     return errors
 
 
@@ -160,6 +207,9 @@ def process_result(session, job, output, settings, embedder, run):
         return advance(session, job, output, settings, embedder)
     if job.type == "generate_questions":
         return process_generate_questions(session, job, output, settings, embedder, run)
+    if job.type in ("extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "node_question"):
+        from . import nodes
+        return getattr(nodes, f"process_{job.type}")(session, job, output, settings, embedder, run)
     if job.type == "verify_questions":
         from .verification import process_verification
         return process_verification(session, job, output, settings, embedder, run)

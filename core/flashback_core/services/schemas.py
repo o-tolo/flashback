@@ -2,7 +2,7 @@
 
 from jsonschema import Draft202012Validator
 
-from ..models import VERIFY_CATEGORIES
+from ..models import NODE_TYPES, NODE_VERIFY_CATEGORIES, VERIFY_CATEGORIES
 
 QUESTION_KINDS = ["concept", "relation", "application", "procedure"]
 
@@ -102,7 +102,50 @@ def build_schema(job_type):
     return _object({**fields[job_type], "journal_entry": _journal_entry()})
 
 
-SCHEMAS = {"generate_questions": generate_questions_schema, "verify_questions": verify_questions_schema,
+def extract_nodes_schema(payload, settings):
+    node = _object({"name": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "claim": {"type": "string", "minLength": 1, "maxLength": 600},
+                    "semantic_type": {"enum": list(NODE_TYPES)},
+                    "quote": {"type": "string", "minLength": 1, "maxLength": 600},
+                    "subjects": {"type": "array", "maxItems": 3, "items": {"type": "string", "minLength": 1}},
+                    "requires": {"type": "array", "maxItems": 4, "items": {"type": "string", "minLength": 1}}})
+    return _object({"nodes": {"type": "array", "maxItems": int(payload.get("max_nodes") or settings.node_max_per_chunk),
+                              "items": node},
+                    "skipped_reason": {"type": ["string", "null"]}, "journal_entry": _journal_entry()})
+
+
+def judge_nodes_schema(payload, settings):
+    verdict = _object({"neighbor_id": {"type": "string", "minLength": 1},
+                       "v": {"enum": ["same", "distinct", "detail_of", "parent_of", "contradicts"]}})
+    item = _object({"id": {"type": "string", "minLength": 1}, "verdicts": {"type": "array", "items": verdict}})
+    return _object({"items": {"type": "array", "items": item}, "journal_entry": _journal_entry()})
+
+
+def verify_nodes_schema(payload, settings):
+    item = _object({"id": {"type": "string", "minLength": 1}, "v": {"enum": ["ok", "bad"]},
+                    "c": {"enum": [*NODE_VERIFY_CATEGORIES, None]}})
+    return _object({"items": {"type": "array", "items": item}, "journal_entry": _journal_entry()})
+
+
+def adopt_stub_schema(payload, settings):
+    return _object({"result": {"enum": ["text", "inferred", "external", "none"]},
+                    "claim": {"type": ["string", "null"], "maxLength": 600},
+                    "semantic_type": {"enum": [*NODE_TYPES, None]},
+                    "quote": {"type": ["string", "null"], "maxLength": 600},
+                    "journal_entry": _journal_entry()})
+
+
+def node_question_schema(payload, settings):
+    question = _object({"statement": {"type": "string", "minLength": 1}, "answer": {"type": "string", "minLength": 1},
+                        "distractors": {"type": "array", "minItems": 5, "maxItems": 5,
+                                        "items": {"type": "string", "minLength": 1}},
+                        "explanation": {"type": "string", "minLength": 1}})
+    return _object({"question": question, "journal_entry": _journal_entry()})
+
+
+SCHEMAS = {"extract_nodes": extract_nodes_schema, "judge_nodes": judge_nodes_schema, "verify_nodes": verify_nodes_schema,
+           "adopt_stub": adopt_stub_schema, "node_question": node_question_schema,
+           "generate_questions": generate_questions_schema, "verify_questions": verify_questions_schema,
            "verify_flagged": verify_flagged_schema,
            "fix_question": fix_question_schema, "journal_compact": journal_compact_schema,
            "improve_explanation": improve_explanation_schema}
