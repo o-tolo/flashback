@@ -9,6 +9,46 @@ ejecución y las dependencias nuevas con su justificación.
 Plan completo en `GRAFO.md` (fuera del repositorio). Implementado el núcleo de generación; **no** hay todavía bloqueo
 por prerrequisitos ni cambios en la app (G7–G9 pendientes de revisar los resultados).
 
+**Cambio posterior (claim más largo):** el `claim` pasa de «una o dos frases» a «hasta unas 5 líneas» (~500 caracteres,
+sin fijar nº de frases). Prompts `nodes.extract@3` y `nodes.adopt@2`; límite del esquema 600 → 800 caracteres. Los nodos
+generados con `extract@2` conservan claims cortos; hay que reprocesar para que el cambio surta efecto.
+`qg.node@2` quita el tope de «unas 25 palabras» en la respuesta de la pregunta (QN-1): la longitud la marca el claim.
+`nodes.verify@2`: el verificador juzga el claim contra el fragmento completo y no contra la cita (NV-1; con `@1` rechazaba como
+`unsupported` claims que sí estaban en el fragmento, p. ej. «no respalda la afirmación, aunque esta aparezca en el fragmento»), la
+notación matemática (LaTeX frente a glifos Unicode del PDF) no cuenta, y un claim con varias ideas relacionadas ya no se rechaza (NV-3;
+la categoría `multiple_ideas` sigue en el esquema por compatibilidad). Con `@1`, 52 de 241 candidatos de `ia` salieron
+`unsupported` y 18 `multiple_ideas`. Sin reprocesar todavía.
+
+**Ajustes tras revisar la ejecución de `ia` (sin reprocesar todavía)**
+- Juez: `NODE_JUDGE_THRESHOLD` 0,85 → 0,88 y `NODE_JUDGE_MAX_CANDIDATES` 3 → 6. Calibrado con los 473 pares juzgados: el 83 % salió
+  `distinct` y la similitud no separa las clases (`same` desde 0,858, `distinct` hasta 0,934). Con 0,88 el juez recibe 170 pares (el 36 %),
+  44 de 62 trabajos y conserva 17 de 20 `same`; los tres que se pierden son paráfrasis entre gallego y castellano. Los pares con el mismo
+  nombre siguen yendo siempre al juez. Con 0,90 se perdería el 30 % de los `same` y el 70 % de las relaciones `detail_of`/`parent_of`.
+- Resolución de nombres: `EntityIndex` solo contiene nodos `active` y `stub`. Antes incluía candidatos sin verificar y 31 aristas
+  `requires` (y 16 sujetos) acabaron apuntando a padres rechazados, sin crear el stub que habría rellenado la adopción. Ahora el sujeto
+  crea un stub, los verificados del mismo lote se enlazan entre sí y un nodo rechazado deja sin aristas ni sujetos resueltos.
+- `node_question` agrupa los nodos de un fragmento (`NODE_QUESTION_BATCH`, 6): un trabajo por fragmento y lote, con `node_ids` y `questions[]`
+  (`qg.node@3`). Cada llamada gastaba unos 12,7k tokens de entrada (sobrecarga fija del backend) aunque el nodo ocupe decenas. `graph advance`
+  reencola los nodos activos sin pregunta. Los trabajos antiguos con `node_id` se siguen leyendo.
+- Contexto contiguo: `extract_nodes` (`nodes.extract@4`) y `verify_nodes` reciben `background_before`/`background_after` (final del apartado
+  anterior y principio del siguiente, mismo apartado, `GENERATION_NEIGHBOR_CHARS`), como ya hacía la generación de preguntas. Es contexto: los
+  nodos y la cita salen solo del fragmento.
+- Extracción que divide (`nodes.extract@4`, EN-3b): si un fragmento reúne ideas independientes (se pueden preguntar por separado), el extractor crea
+  un nodo por idea, cada uno con su cita, y enlaza con `requires` las que dependen de otra; una definición con su utilidad o sus condiciones sigue
+  siendo un nodo. Así el artefacto no omite parte del nodo y `multiple_ideas` deja de ser motivo de rechazo.
+- **`link_parents`** (nuevo trabajo, `nodes.link@1`, `services/links.py` y `services/retrieval.py`): cuando ya no quedan trabajos de nodos en
+  curso, cada nodo activo sin `requires` entrante que no sea `definition` recibe candidatos a padre por recuperación híbrida (vectores + BM25 +
+  encabezado, fusión RRF): 5 nodos del curso y 5 chunks del documento (`LINK_CANDIDATES_*`). Un LLM decide por sección y lote
+  (`LINK_PARENTS_BATCH`, 6): padre existente (`node_id`), padre nuevo (`new_name` + el chunk que lo define) o raíz. Un padre nuevo es un stub cuyo
+  `section_chunk_id` es ese chunk, y la adopción actual lo rellena en modo `text` y lo verifica. Las aristas pasan por la comprobación de ciclos
+  (`would_cycle` + `add_edge`); los descendientes del nodo nunca son candidatos. `GRAPH_LINK_PARENTS=false` lo desactiva; `graph advance` lo relanza.
+  `graph extract --heading «Capítulo 3»` limita la extracción a los chunks cuyo encabezado lo contiene.
+- Prueba de recuperación previa (`graph-run/retrieval_experiment.py`, 66 aristas `requires` de `ia` ocultadas una a una): el padre está entre los
+  5 primeros nodos el 82 % de las veces (híbrido, consulta = el hijo) y su chunk definidor entre los 5 primeros el 69 % en las aristas con padre e hijo
+  en chunks distintos (azar: 7 %). Sirve para generar candidatos, no para decidir.
+- `graph-run/retrieval_experiment.py`: prueba de recuperación (vectores, BM25 y fusión) sobre las aristas `requires` existentes, para decidir el
+  RAG de la adopción de stubs. Solo lectura y sin tokens de Codex.
+
 **Hecho**
 - Migración `0009`: `nodes`, `node_aliases`, `node_subjects`, `node_evidence`, `node_edges`, `node_tags`, `vec_nodes`;
   `questions.node_id` (índice único `(node_id, type)`: un artefacto por tipo y nodo) y `question_states.unlocked_at` /

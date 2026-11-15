@@ -104,7 +104,7 @@ def build_schema(job_type):
 
 def extract_nodes_schema(payload, settings):
     node = _object({"name": {"type": "string", "minLength": 1, "maxLength": 120},
-                    "claim": {"type": "string", "minLength": 1, "maxLength": 600},
+                    "claim": {"type": "string", "minLength": 1, "maxLength": 800},
                     "semantic_type": {"enum": list(NODE_TYPES)},
                     "quote": {"type": "string", "minLength": 1, "maxLength": 600},
                     "subjects": {"type": "array", "maxItems": 3, "items": {"type": "string", "minLength": 1}},
@@ -129,22 +129,35 @@ def verify_nodes_schema(payload, settings):
 
 def adopt_stub_schema(payload, settings):
     return _object({"result": {"enum": ["text", "inferred", "external", "none"]},
-                    "claim": {"type": ["string", "null"], "maxLength": 600},
+                    "claim": {"type": ["string", "null"], "maxLength": 800},
                     "semantic_type": {"enum": [*NODE_TYPES, None]},
                     "quote": {"type": ["string", "null"], "maxLength": 600},
                     "journal_entry": _journal_entry()})
 
 
 def node_question_schema(payload, settings):
-    question = _object({"statement": {"type": "string", "minLength": 1}, "answer": {"type": "string", "minLength": 1},
+    ids = payload.get("node_ids") or ([payload["node_id"]] if payload.get("node_id") else [])
+    question = _object({"node_id": {"enum": ids} if ids else {"type": "string", "minLength": 1},
+                        "statement": {"type": "string", "minLength": 1}, "answer": {"type": "string", "minLength": 1},
                         "distractors": {"type": "array", "minItems": 5, "maxItems": 5,
                                         "items": {"type": "string", "minLength": 1}},
                         "explanation": {"type": "string", "minLength": 1}})
-    return _object({"question": question, "journal_entry": _journal_entry()})
+    return _object({"questions": {"type": "array", "minItems": 1, "maxItems": max(1, len(ids)), "items": question},
+                    "journal_entry": _journal_entry()})
+
+
+def link_parents_schema(payload, settings):
+    ids = [item["id"] for item in payload.get("nodes", [])]
+    parent = _object({"node_id": {"type": ["string", "null"]}, "new_name": {"type": ["string", "null"], "maxLength": 120},
+                      "chunk_id": {"type": ["integer", "null"]}})
+    item = _object({"id": {"enum": ids} if ids else {"type": "string", "minLength": 1},
+                    "decision": {"enum": ["link", "root"]},
+                    "parents": {"type": "array", "maxItems": 2, "items": parent}})
+    return _object({"items": {"type": "array", "items": item}, "journal_entry": _journal_entry()})
 
 
 SCHEMAS = {"extract_nodes": extract_nodes_schema, "judge_nodes": judge_nodes_schema, "verify_nodes": verify_nodes_schema,
-           "adopt_stub": adopt_stub_schema, "node_question": node_question_schema,
+           "adopt_stub": adopt_stub_schema, "node_question": node_question_schema, "link_parents": link_parents_schema,
            "generate_questions": generate_questions_schema, "verify_questions": verify_questions_schema,
            "verify_flagged": verify_flagged_schema,
            "fix_question": fix_question_schema, "journal_compact": journal_compact_schema,

@@ -10,7 +10,7 @@ JOB_PROFILES = {"generate_questions": "generate", "journal_compact": "build", "v
                 "build_inventory": "build", "build_outline": "build", "build_refs": "build",
                 "build_section": "build", "build_integrate": "build", "build_fix": "build", "verify_notes": "verify", "verify_flagged": "verify",
                 "extract_nodes": "generate", "judge_nodes": "verify", "verify_nodes": "verify", "adopt_stub": "generate",
-                "node_question": "generate"}
+                "node_question": "generate", "link_parents": "generate"}
 
 
 def build_backends(profiles):

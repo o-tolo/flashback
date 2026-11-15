@@ -337,3 +337,10 @@ def test_improve_explanation_runs_end_to_end_with_fake_backend():
     core = FakeCore(job)
     make_worker(core, backend, "generate").run_once()
     assert len(core.results) == 1 and not core.failures
+
+
+def test_link_parents_handler_sends_candidates_as_data():
+    from flashback_worker.handlers import link_parents
+    template, messages = link_parents.prepare({"nodes": [{"id": "n1"}], "journal": "no"})
+    assert template.ID == "nodes.link" and messages[0]["role"] == "system" and "n1" in messages[1]["content"]
+    assert "journal" not in messages[1]["content"]

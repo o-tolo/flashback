@@ -613,7 +613,7 @@ JOB_TYPES = (
     "improve_explanation",
     "build_inventory", "build_outline", "build_refs", "build_section", "build_integrate", "build_fix",
     "verify_notes",
-    "extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "node_question",
+    "extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "node_question", "link_parents",
 )
 ## @brief Perfiles del Worker (N8): cada trabajo se atiende con uno.
 JOB_PROFILES = ("generate", "build", "verify")
@@ -629,10 +629,10 @@ JOB_TYPE_PROFILE = {
     "build_section": "build", "build_integrate": "build", "build_fix": "build",
     "verify_notes": "verify",
     "extract_nodes": "generate", "judge_nodes": "verify", "verify_nodes": "verify",
-    "adopt_stub": "generate", "node_question": "generate",
+    "adopt_stub": "generate", "node_question": "generate", "link_parents": "generate",
 }
 ## @brief Tipos de trabajo del grafo de conocimiento (G3-G6).
-NODE_JOB_TYPES = ("extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "node_question")
+NODE_JOB_TYPES = ("extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "node_question", "link_parents")
 ## @brief Enumera los estados operativos de la cola.
 # @details pending espera reclamación; claimed mantiene una reserva; done registra aceptación;
 # failed conserva un fallo.
@@ -874,7 +874,7 @@ class Node(TimestampMixin, Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     name: Mapped[str] = mapped_column(String)
-    ## @brief Una o dos frases autocontenidas con una sola idea; nulo en los stubs.
+    ## @brief Texto de hasta unas 5 líneas, autocontenido y con una sola idea; nulo en los stubs.
     claim: Mapped[str | None] = mapped_column(Text, nullable=True)
     semantic_type: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, default="candidate")

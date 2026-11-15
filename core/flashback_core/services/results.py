@@ -33,7 +33,7 @@ def validate_output(job, output, settings):
     if not errors and job.type == "improve_explanation":
         errors = explanation_errors(output["explanation"], job.payload.get("statement", ""), job.payload.get("answer", ""),
                                     settings, "explanation")
-    if not errors and job.type in ("extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "node_question"):
+    if not errors and job.type in ("extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "node_question", "link_parents"):
         errors.extend(_node_errors(job, output, settings))
     if not errors and job.type == "verify_flagged":
         expected = [q["id"] for q in job.payload["questions"]]
@@ -85,10 +85,41 @@ def _node_errors(job, output, settings):
             errors.append(f"{result} requiere quote nula")
         if result == "external" and not payload.get("allow_external"):
             errors.append("external no está permitido")
+    elif job.type == "link_parents":
+        errors = _link_errors(job, output)
     elif job.type == "node_question":
-        question = {**output["question"], "kind": "concept", "difficulty": 2}
-        _, errors = validate_questions({"questions": [question], "skipped_reason": None,
-                                        "journal_entry": output["journal_entry"]}, 1, settings)
+        from .nodes import question_node_ids
+        questions = [{**{k: v for k, v in q.items() if k != "node_id"}, "kind": "concept", "difficulty": 2}
+                     for q in output["questions"]]
+        _, errors = validate_questions({"questions": questions, "skipped_reason": None,
+                                        "journal_entry": output["journal_entry"]}, len(questions), settings)
+        ids = [q["node_id"] for q in output["questions"]]
+        if len(set(ids)) != len(ids) or not set(ids) <= set(question_node_ids(job)):
+            errors.append("cada node_id debe ser de este trabajo y no repetirse")
+    return errors
+
+
+def _link_errors(job, output):
+    """Un item por nodo; `root` sin padres; `link` con 1-2 padres que salen de los candidatos de ese nodo."""
+    errors = []
+    by_id = {item["id"]: item for item in job.payload["nodes"]}
+    ids = [item["id"] for item in output["items"]]
+    if len(ids) != len(by_id) or set(ids) != set(by_id):
+        errors.append("items debe contener todos los ids exactamente una vez")
+        return errors
+    for item in output["items"]:
+        parents = item["parents"]
+        if item["decision"] == "root" and parents:
+            errors.append(f"{item['id']}: root no lleva padres")
+        if item["decision"] == "link" and not parents:
+            errors.append(f"{item['id']}: link requiere al menos un padre")
+        for ref in parents:
+            if bool(ref["node_id"]) == bool(ref["new_name"]):
+                errors.append(f"{item['id']}: cada padre lleva node_id o new_name, no ambos ni ninguno")
+            elif ref["node_id"] and (ref["node_id"] not in by_id[item["id"]]["candidate_nodes"] or ref["chunk_id"] is not None):
+                errors.append(f"{item['id']}: node_id debe ser un candidato del nodo y sin chunk_id")
+            elif ref["new_name"] and ref["chunk_id"] is not None and ref["chunk_id"] not in by_id[item["id"]]["candidate_chunks"]:
+                errors.append(f"{item['id']}: chunk_id debe ser un chunk candidato del nodo")
     return errors
 
 
@@ -207,7 +238,7 @@ def process_result(session, job, output, settings, embedder, run):
         return advance(session, job, output, settings, embedder)
     if job.type == "generate_questions":
         return process_generate_questions(session, job, output, settings, embedder, run)
-    if job.type in ("extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "node_question"):
+    if job.type in ("extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "node_question", "link_parents"):
         from . import nodes
         return getattr(nodes, f"process_{job.type}")(session, job, output, settings, embedder, run)
     if job.type == "verify_questions":

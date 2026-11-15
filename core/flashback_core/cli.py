@@ -143,11 +143,14 @@ def graph_command(settings, args):
                 course = session.scalar(sa_select(Course).where(Course.slug == args.course))
                 if course is None:
                     raise ValueError(f"No existe el curso {args.course}")
-                jobs = graph.enqueue_course_extraction(session, course.id, settings, args.limit, args.force)
+                jobs = graph.enqueue_course_extraction(session, course.id, settings, args.limit, args.force, args.heading)
                 session.commit()
                 print(f"{len(jobs)} trabajos extract_nodes encolados")
             elif args.graph_action == "advance":
                 print(graph.advance_candidates(session, settings, EmbeddingClient(settings)))
+                print({"question_jobs": graph.enqueue_missing_questions(session, settings)})
+                from .services.links import maybe_consolidate
+                print(maybe_consolidate(session, settings))
                 session.commit()
             elif args.graph_action == "stats":
                 print(json.dumps(graph.graph_stats(session), ensure_ascii=False, indent=2, default=str))
@@ -243,6 +246,7 @@ def main(argv=None):
     extract = graph_sub.add_parser("extract")
     extract.add_argument("--course", required=True)
     extract.add_argument("--limit", type=int)
+    extract.add_argument("--heading", help="solo los chunks cuyo encabezado contiene este texto (p. ej. «Capítulo 3»)")
     extract.add_argument("--force", action="store_true")
     extract.add_argument("--data-dir", type=Path)
     for name in ("advance", "stats"):

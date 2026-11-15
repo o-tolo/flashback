@@ -59,12 +59,26 @@ class Settings(BaseSettings):
     # @note Settings no acota los umbrales de similitud ni comprueba su orden relativo.
     dedup_judge_threshold: float = Field(default=0.88, ge=0.0, le=1.0)
     ## @brief Similitud coseno mínima entre claims de nodos para que decida el juez de duplicados (T, grafo).
-    # @note Con embeddinggemma-2 y el prefijo de similitud los textos sin relación ya puntúan ~0,75: se calibra con datos.
-    node_judge_threshold: float = Field(default=0.85, ge=0.0, le=1.0)
+    # @note Con embeddinggemma-2 y el prefijo de similitud los textos sin relación ya puntúan ~0,75. Calibrado sobre 473 pares
+    # juzgados de `ia` (el 83 % salió `distinct`): con 0,88 el juez recibe el 36 % de los pares y conserva el 85 % de los
+    # `same` (los que se pierden son paráfrasis entre gallego y castellano); con 0,90 se pierde el 30 %.
+    node_judge_threshold: float = Field(default=0.88, ge=0.0, le=1.0)
     ## @brief Vecinos máximos que se entregan al juez por cada nodo candidato.
-    node_judge_max_candidates: int = Field(default=3, ge=1, le=10)
+    node_judge_max_candidates: int = Field(default=6, ge=1, le=10)
+    ## @brief Nodos máximos que se agrupan en un trabajo node_question (un trabajo por fragmento y lote).
+    node_question_batch: int = Field(default=6, ge=1, le=20)
     ## @brief Nodos máximos que puede devolver la extracción de un fragmento.
     node_max_per_chunk: int = Field(default=8, ge=1, le=30)
+    ## @brief Activa la consolidación de padres (`link_parents`): decide de qué depende cada nodo que quedó sin padre.
+    graph_link_parents: bool = True
+    ## @brief Nodos máximos por trabajo link_parents (un trabajo por sección y lote).
+    link_parents_batch: int = Field(default=6, ge=1, le=20)
+    ## @brief Nodos y chunks candidatos que la recuperación híbrida entrega a link_parents por cada nodo.
+    # @note En `ia` el padre real estaba entre los 5 primeros nodos el 82 % de las veces y su chunk entre los 5 primeros el 69 %.
+    link_candidates_nodes: int = Field(default=5, ge=1, le=15)
+    link_candidates_chunks: int = Field(default=5, ge=1, le=15)
+    ## @brief Caracteres de claim o de extracto de chunk que se muestran de cada candidato.
+    link_excerpt_chars: int = Field(default=400, ge=100, le=2000)
     ## @brief Permite que la adopción de stubs use conocimiento general del LLM como último recurso.
     graph_external_parents: bool = True
     ## @brief Fija los minutos de reserva añadidos a la hora UTC por claim y heartbeat.
