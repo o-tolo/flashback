@@ -15,6 +15,7 @@
 <dt id="worker">Worker</dt><dd>El programa que hace el trabajo pesado con la IA (leer el apunte, escribir preguntas, verificarlas). Se ejecuta en tu ordenador, aparte del panel. Si no está conectado, nada se procesa. El indicador de arriba a la derecha te lo dice.</dd>
 <dt id="compuerta">Compuerta</dt><dd>Un interruptor de seguridad de la cola: mientras está cerrada, el Worker no recibe trabajos aunque haya muchos esperando. Sirve para que la IA no use la tarjeta gráfica sin que tú lo decidas. Se abre en «Cola de trabajos».</dd>
 <dt>Cola / trabajo</dt><dd>Lista de tareas pendientes para la IA. Cada tarea (generar preguntas de un fragmento, verificar un lote…) es un «trabajo».</dd>
+<dt>Concepto (nodo) y grafo</dt><dd>Una idea con su propia pregunta, extraída de un fragmento con su cita literal. Cada concepto declara de cuáles depende (sus prerrequisitos): una pregunta nueva no sale en el repaso hasta que has acertado las de las que depende. La página «Grafo» muestra la forma y la salud de ese conjunto.</dd>
 <dt>Fragmento</dt><dd>Un trozo del apunte (normalmente una sección). Las preguntas se generan fragmento a fragmento, y así se sabe de dónde viene cada una.</dd>
 <dt>Estado «pendiente de verificar»</dt><dd>La IA acaba de generar la pregunta pero nadie la ha comprobado. No aparece en el móvil hasta que se verifique.</dd>
 <dt>Verificación</dt><dd>Una segunda pasada (de la IA) que comprueba que la respuesta es correcta, que los distractores son falsos y que se puede responder solo con el apunte. Si falla, se corrige o se retira.</dd>

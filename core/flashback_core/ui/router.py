@@ -29,6 +29,7 @@ from ..services.ingest import enqueue_generation, ingest_document
 from ..services.course_purge import purge_course
 from ..services.journal import estimate_tokens, journal_text
 from ..services.paths import course_path
+from ..services.graph_health import graph_stats
 from ..services.quality import coverage_overview, flag_overview, quality_metrics, review_stats, reviewer_backend
 from ..services.stats import overview
 from . import labels
@@ -239,6 +240,11 @@ def stats(request: Request, session: Session = Depends(get_session)):
     settings = request.app.state.settings
     return page(request, "stats.html", coverage=coverage_overview(session, settings),
                 stats=review_stats(session, settings), percentage=percentage)
+
+
+@router.get("/graph")
+def graph_health(request: Request, session: Session = Depends(get_session)):
+    return page(request, "graph.html", stats=graph_stats(session), percentage=percentage)
 
 
 @router.get("/courses")

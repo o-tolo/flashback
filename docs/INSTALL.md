@@ -188,3 +188,10 @@ la herramienta de [LLM.md](LLM.md).
 - **Embeddings pendientes:** comprueba URL, API, modelo y dimensión en `core.env`
   y reinicia el Core. Un cambio de modelo o dimensión requiere seguir las
   indicaciones de reindexado de [BACKUP.md](BACKUP.md).
+
+## Actualizar a la versión con grafo de conceptos
+
+1. **Instala primero el APK** y después actualiza el Core: el Core publica `weighted-finish-v3` y un APK anterior lo rechaza (`ProtocolException`; conserva su réplica y sus respuestas).
+2. Haz una copia (`flashback-core backup`) y `flashback-core migrate`: aplica `0009` (tablas del grafo) y `0010` (desbloqueo y prerrequisitos en el feed móvil, que se vuelve a capturar). Los móviles hacen un bootstrap nuevo porque cambia `selection_version`.
+3. Levanta el servidor de embeddings (`deploy/embedding-server/server.py`) y comprueba `EMBEDDING_*` en `core.env`; el grafo necesita `google/embeddinggemma-2` (768 dimensiones). Si cambias de modelo: `flashback-core reindex-embeddings`.
+4. Para estrenar el grafo sobre apuntes ya ingeridos, sigue [GRAFO.md](GRAFO.md#operar-el-grafo): `graph reset-questions` borra las preguntas anteriores y su historial, así que exige la copia previa y `--yes`.

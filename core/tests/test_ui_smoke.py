@@ -7,7 +7,7 @@ def csrf(response):
 
 
 def test_ui_smoke(client):
-    paths = ["/ui/verification", "/ui/stats", "/ui/", "/ui/builds", "/ui/builds/1", "/ui/builds/1/partial", "/ui/courses/demo/builds/new", "/ui/courses/demo/builds/proposal", "/ui/courses", "/ui/courses/demo", "/ui/documents/1", "/ui/generation", "/ui/queue", "/ui/queue/partial", "/ui/questions", "/ui/questions/1", "/ui/logout", "/ui/courses/demo/upload", "/ui/documents/1/generate", "/ui/documents/1/reingest", "/ui/queue/gate", "/ui/queue/stop", "/ui/jobs/1/retry"]
+    paths = ["/ui/verification", "/ui/stats", "/ui/graph", "/ui/", "/ui/builds", "/ui/builds/1", "/ui/builds/1/partial", "/ui/courses/demo/builds/new", "/ui/courses/demo/builds/proposal", "/ui/courses", "/ui/courses/demo", "/ui/documents/1", "/ui/generation", "/ui/queue", "/ui/queue/partial", "/ui/questions", "/ui/questions/1", "/ui/logout", "/ui/courses/demo/upload", "/ui/documents/1/generate", "/ui/documents/1/reingest", "/ui/queue/gate", "/ui/queue/stop", "/ui/jobs/1/retry"]
     for path in paths:
         response = client.get(path, follow_redirects=False)
         assert response.status_code == 303, path
@@ -71,6 +71,8 @@ def test_quality_screens_and_forced_batch(client, session, settings):
     assert empty_verification.status_code == empty_stats.status_code == 200
     assert 'Aún no hay datos de calidad' in empty_verification.text
     assert 'Aún no hay asignaturas' in empty_stats.text
+    empty_graph = client.get('/ui/graph')
+    assert empty_graph.status_code == 200 and 'Aún no hay conceptos' in empty_graph.text and 'Grafo' in empty_stats.text
     token = csrf(empty_verification)
     assert client.post('/ui/verification/review-now', data={'csrf': 'incorrecto'}).status_code == 403
     empty = client.post('/ui/verification/review-now', data={'csrf': token})

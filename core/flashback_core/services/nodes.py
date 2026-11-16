@@ -875,7 +875,7 @@ def process_node_question(session, job, output, settings, embedder, run):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Salud del grafo
+# Mantenimiento
 # ---------------------------------------------------------------------------------------------------------------------
 
 def reset_questions(session) -> int:
@@ -884,25 +884,3 @@ def reset_questions(session) -> int:
     for table in ("question_flags", "review_logs", "question_states", "vec_questions", "questions"):
         session.execute(text(f"DELETE FROM {table}"))
     return count
-
-
-def graph_stats(session) -> dict:
-    """Métricas de forma del grafo, solo con SQL."""
-    def one(sql):
-        return session.execute(text(sql)).scalar() or 0
-    stats = {"nodes_by_status": dict(session.execute(text("SELECT status, COUNT(*) FROM nodes GROUP BY status")).fetchall()),
-             "provenance": dict(session.execute(text("SELECT provenance, COUNT(*) FROM nodes WHERE status='active' GROUP BY provenance")).fetchall()),
-             "semantic_types": dict(session.execute(text("SELECT semantic_type, COUNT(*) FROM nodes WHERE status='active' GROUP BY semantic_type")).fetchall()),
-             "edges": dict(session.execute(text("SELECT type, COUNT(*) FROM node_edges GROUP BY type")).fetchall()),
-             "orphans": one("SELECT COUNT(*) FROM nodes n WHERE n.status='active' AND NOT EXISTS (SELECT 1 FROM node_edges e WHERE e.child_id=n.id AND e.type='requires')"),
-             "roots_with_children": one("SELECT COUNT(DISTINCT parent_id) FROM node_edges WHERE type='requires'"),
-             "leaves": one("SELECT COUNT(*) FROM nodes n WHERE n.status='active' AND NOT EXISTS (SELECT 1 FROM node_edges e WHERE e.parent_id=n.id AND e.type='requires')"),
-             "questions_with_node": one("SELECT COUNT(*) FROM questions WHERE node_id IS NOT NULL AND status='active'"),
-             "duplicates_by_reason": dict(session.execute(text("SELECT reject_reason, COUNT(*) FROM nodes WHERE status='duplicate' GROUP BY reject_reason")).fetchall()),
-             "rejected_by_reason": dict(session.execute(text("SELECT reject_reason, COUNT(*) FROM nodes WHERE status='rejected' GROUP BY reject_reason")).fetchall()),
-             "single_source": one("SELECT COUNT(*) FROM nodes n WHERE n.status='active' AND (SELECT COUNT(*) FROM node_evidence e WHERE e.node_id=n.id AND e.retired_at IS NULL) <= 1"),
-             "multi_source": one("SELECT COUNT(*) FROM nodes n WHERE n.status='active' AND (SELECT COUNT(*) FROM node_evidence e WHERE e.node_id=n.id AND e.retired_at IS NULL) > 1"),
-             "tokens": dict(zip(("in", "out"), session.execute(text(
-                 "SELECT COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0) FROM generation_runs WHERE kind IN "
-                 "('extract_nodes','judge_nodes','verify_nodes','adopt_stub','node_question')")).fetchone()))}
-    return stats

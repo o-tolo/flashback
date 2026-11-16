@@ -67,22 +67,27 @@ def enqueue_waiting(session, parent, chunk, questions, settings, candidates=None
     return jobs
 
 
-def flush_waiting_questions(session, settings) -> list[int]:
-    """Red de seguridad (`graph advance`, fallo de un trabajo): preguntas `pending_verification` que nadie va a verificar.
-
-    Una pregunta queda así si el trabajo que debía enviarla a verificación nunca llegó a hacerlo (el último de un lote falló,
-    o terminó sin tener preguntas propias por verificar). Se salta lo que ya viaja en un trabajo y los fragmentos con
-    generación o corrección pendiente: esos trabajos verificarán al terminar.
-    """
+def waiting_questions(session) -> list[Question]:
+    """Preguntas `pending_verification` que nadie va a verificar: ni viajan en un trabajo ni hay generación o corrección pendiente
+    en su fragmento (esos trabajos verificarán al terminar). Es la señal de una pregunta atascada."""
     session.flush()
     busy = in_flight_question_ids(session)
     producing = {j.chunk_id for j in session.scalars(select(Job).where(
         Job.type.in_(("node_question", "fix_question")), Job.status.in_(_ACTIVE_JOBS), Job.invalidated_at.is_(None)))}
+    return [question for question in session.scalars(select(Question).where(
+        Question.status == "pending_verification", Question.chunk_id.is_not(None)).order_by(Question.created_at, Question.id))
+        if question.id not in busy and question.chunk_id not in producing]
+
+
+def flush_waiting_questions(session, settings) -> list[int]:
+    """Red de seguridad (`graph advance`, fallo de un trabajo): verifica las preguntas que `waiting_questions` encuentra atascadas.
+
+    Una pregunta queda así si el trabajo que debía enviarla a verificación nunca llegó a hacerlo (el último de un lote falló,
+    o terminó sin tener preguntas propias por verificar).
+    """
     by_chunk: dict[int, list[Question]] = {}
-    for question in session.scalars(select(Question).where(Question.status == "pending_verification",
-                                                           Question.chunk_id.is_not(None)).order_by(Question.created_at, Question.id)):
-        if question.id not in busy and question.chunk_id not in producing:
-            by_chunk.setdefault(question.chunk_id, []).append(question)
+    for question in waiting_questions(session):
+        by_chunk.setdefault(question.chunk_id, []).append(question)
     jobs = []
     for chunk_id, questions in by_chunk.items():
         chunk = session.get(DocumentChunk, chunk_id)

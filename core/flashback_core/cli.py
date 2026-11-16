@@ -158,7 +158,8 @@ def graph_command(settings, args):
                 print({"updated_questions": refresh(session)})
                 session.commit()
             elif args.graph_action == "stats":
-                print(json.dumps(graph.graph_stats(session), ensure_ascii=False, indent=2, default=str))
+                from .services.graph_health import graph_stats
+                print(json.dumps(graph_stats(session), ensure_ascii=False, indent=2, default=str))
             elif args.graph_action == "reset-questions":
                 if not args.yes:
                     raise ValueError("Borra todas las preguntas, su estado y su historial. Haz antes `flashback-core backup` y repite con --yes")

@@ -4,6 +4,24 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Grafo G9: salud del grafo, UI, CLI y cierre de la documentación (2026-11-16, rama `feat/grafo-conceptos`)
+
+Cierra el plan de `GRAFO.md` (G2–G9). Código y pruebas de la etapa anterior sin cambios de comportamiento; esta añade medición y documentación.
+
+- **`services/graph_health.py`** (`graph_stats`, sustituye al antiguo de `nodes.py`): solo SQL más un recorrido en memoria para la profundidad. Nodos por estado y stubs
+  pendientes por situación de su adopción; procedencia y proporción de «estate atento»; veredictos del juez; descartes por motivo; forma (hojas, nodos con hijos, concentradores de 4 o más
+  dependientes, profundidad media y máxima, nodos por fragmento, raíces con y sin `subjects` y cuántas no son definiciones); tipos semánticos y proporción de `fact`;
+  una o varias fuentes; aristas y cuántas decidió `link_parents`; preguntas (por estado, nodos sin pregunta activa y con la retirada, **atascadas**, nuevas y **bloqueadas**,
+  desbloqueadas, con prerrequisitos y con etiqueta); trabajos abiertos o fallidos y tokens por tipo de trabajo y por fuente. El coste y los trabajos abiertos cuentan desde el primer nodo
+  (un `fix_question` fallido anterior al grafo no avisa).
+- **CLI** `flashback-core graph stats` (JSON), **`GET /admin/graph`** (rol `admin`) y **página `/ui/graph`** de solo lectura con avisos (preguntas atascadas, trabajos fallidos, conceptos sin
+  padre que no son definiciones, definiciones pendientes). Entrada «Grafo» en la navegación y en el glosario de la ayuda.
+- **Etiquetas de la UI** para los trabajos del grafo (`extract_nodes`, `judge_nodes`, `verify_nodes`, `adopt_stub`, `link_parents`, `node_question`), que la cola mostraba sin traducir.
+- **`verification.waiting_questions`**: la selección de preguntas atascadas, ahora compartida por la red de seguridad (`flush_waiting_questions`) y por la métrica.
+- **Documentación**: `docs/GRAFO.md` pasa de plan a documentación de estado (modelo, pipeline, prompts, bloqueo y selección v3, operación, ajustes, límites conocidos); `docs/VERIFY.md` recoge los
+  contratos de los trabajos que verifican o corrigen y la salud del grafo; `docs/UI.md`, `docs/INSTALL.md` (orden de despliegue y migraciones) y `CLAUDE.md`.
+- Con los datos del Capítulo 3 (copia de la BD): 43 nodos, 42 preguntas con 26 bloqueadas al empezar, 4 raíces que no son definiciones, 83 llamadas y 1 219 300 tokens de entrada, las mismas cifras que el informe de esa prueba.
+
 ## Grafo G8: app Android con `weighted-finish-v3`, desbloqueo local y etiqueta «estate atento» (2026-11-16, rama `feat/grafo-conceptos`)
 
 **Orden de despliegue:** instalar primero este APK y después actualizar el Core a G7 (`selection_version` por defecto `weighted-finish-v3`); un APK

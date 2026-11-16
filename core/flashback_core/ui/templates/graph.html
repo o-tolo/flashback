@@ -1,0 +1,66 @@
+{% extends "base.html" %}{% block title %}Grafo de conceptos{% endblock %}{% block content %}
+{% set n = stats.nodes %}{% set shape = stats.shape %}{% set q = stats.questions %}{% set tok = stats.tokens %}
+{% macro counts(caption, data, group, empty='Sin datos.') %}{% if data %}<div class="table-wrap card"><table><caption>{{ caption }}</caption><thead><tr><th scope="col">Valor</th><th scope="col">Cantidad</th></tr></thead><tbody>{% for key, value in data.items() %}<tr><th scope="row">{{ key | graph_label(group) }}</th><td>{{ value }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="empty">{{ empty }}</p>{% endif %}{% endmacro %}
+<div class="page-head"><p class="eyebrow">Conocimiento</p><h1>Grafo de conceptos</h1><p class="lead">Cómo está formado el conjunto de conceptos que sale de tus apuntes y si el proceso va bien. Es una página de solo lectura: mide la <strong>forma</strong> del grafo, no la calidad de cada concepto; para eso sigue haciendo falta revisar una muestra de vez en cuando.</p></div>
+{% if not n.by_status %}<p class="empty">Aún no hay conceptos. Se extraen con <code>flashback-core graph extract --course &lt;asignatura&gt;</code> y el Worker.</p>{% else %}
+<h2>Estado</h2>
+<div class="cards">
+<section class="card"><h3>{{ n.active }}</h3><p>conceptos activos</p></section>
+<section class="card"><h3>{{ q.by_status.get('active', 0) }}</h3><p>preguntas activas de conceptos</p></section>
+<section class="card"><h3>{{ q.blocked_new }} / {{ q.new }}</h3><p>preguntas nuevas bloqueadas por un prerrequisito sin acertar</p></section>
+<section class="card"><h3>{{ percentage(stats.provenance.attention_ratio) }}</h3><p>de los conceptos no llevan cita del apunte («estate atento»)</p></section>
+</div>
+{% set open_total = namespace(failed=0) %}{% for kind, statuses in stats.jobs_open.items() %}{% set open_total.failed = open_total.failed + statuses.get('failed', 0) %}{% endfor %}
+{% if q.stuck_pending or open_total.failed or shape.orphans.non_definitions or n.stubs_pending %}<div class="card" role="status"><h2>Avisos</h2><ul>
+{% if q.stuck_pending %}<li><strong>{{ q.stuck_pending }}</strong> pregunta(s) esperan una verificación que nadie ha encolado. <code>flashback-core graph advance</code> las reencola.</li>{% endif %}
+{% if open_total.failed %}<li><strong>{{ open_total.failed }}</strong> trabajo(s) del grafo han fallado; se reintentan desde la <a href="/ui/queue">cola</a>.</li>{% endif %}
+{% if shape.orphans.non_definitions %}<li><strong>{{ shape.orphans.non_definitions }}</strong> concepto(s) que no son definiciones no dependen de ninguno; la consolidación de padres (<code>link_parents</code>) debería haberles dado uno.</li>{% endif %}
+{% if n.stubs_pending %}<li><strong>{{ n.stubs_pending }}</strong> concepto(s) citados por otros esperan su definición.</li>{% endif %}
+</ul></div>{% endif %}
+{{ counts('Conceptos por estado', n.by_status, 'status') }}
+{% if n.stubs_by_adoption %}{{ counts('Conceptos sin definir (stubs) por situación de su definición', n.stubs_by_adoption, 'adoption') }}{% endif %}
+
+<h2>Forma del grafo</h2>
+<div class="table-wrap card"><table><caption>Estructura de los conceptos activos</caption><thead><tr><th scope="col">Medida</th><th scope="col">Valor</th></tr></thead><tbody>
+<tr><th scope="row">Hojas (nadie depende de ellas)</th><td>{{ shape.leaves }}</td></tr>
+<tr><th scope="row">Con conceptos que dependen de ellos</th><td>{{ shape.with_children }}</td></tr>
+<tr><th scope="row">Concentradores (4 o más dependientes)</th><td>{{ shape.hubs }}{% if shape.max_children %} · el mayor tiene {{ shape.max_children }}{% endif %}</td></tr>
+<tr><th scope="row">Profundidad media / máxima</th><td>{{ shape.depth_mean if shape.depth_mean is not none else 'Sin datos' }} / {{ shape.depth_max }}</td></tr>
+<tr><th scope="row">Sin prerrequisito (raíces)</th><td>{{ shape.orphans.total }} · {{ shape.orphans.definitions }} son definiciones y {{ shape.orphans.non_definitions }} no</td></tr>
+<tr><th scope="row">Raíces con y sin «sujeto» declarado</th><td>{{ shape.orphans.with_subjects }} con · {{ shape.orphans.without_subjects }} sin</td></tr>
+<tr><th scope="row">Conceptos por fragmento</th><td>{{ shape.nodes_per_chunk_mean if shape.nodes_per_chunk_mean is not none else 'Sin datos' }} de media en {{ shape.chunks_with_nodes }} fragmentos (máximo {{ shape.nodes_per_chunk_max }})</td></tr>
+<tr><th scope="row">Respaldados por una sola fuente / por varias</th><td>{{ stats.sources.single }} / {{ stats.sources.multi }}</td></tr>
+</tbody></table></div>
+{{ counts('Tipo de concepto (los «datos puntuales» delatan preguntas demasiado específicas: ' ~ percentage(stats.semantic_types.fact_ratio) ~ ' del total)', stats.semantic_types.counts, 'semantic') }}
+{{ counts('Origen del conocimiento de los conceptos activos', stats.provenance.counts, 'provenance') }}
+
+<h2>Duplicados y descartes</h2>
+{{ counts('Veredictos del juez de duplicados (por pareja comparada)', stats.judge.verdicts, 'verdict', 'El juez aún no ha comparado ninguna pareja.') }}
+{{ counts('Descartados por ser duplicados', stats.discarded.duplicates_by_reason, 'reason', 'Ninguno.') }}
+{{ counts('Rechazados por el verificador', stats.discarded.rejected_by_reason, 'reason', 'Ninguno.') }}
+
+<h2>Aristas</h2>
+{{ counts('Relaciones entre conceptos', stats.edges.by_type, 'edge') }}
+<p class="hint">{{ stats.edges.requires_from_link_parents }} de los prerrequisitos los decidió la consolidación de padres (<code>link_parents</code>).</p>
+
+<h2>Preguntas y bloqueo</h2>
+{{ counts('Preguntas de conceptos por estado', q.by_status, 'qstatus') }}
+<div class="table-wrap card"><table><caption>Bloqueo por prerrequisitos</caption><thead><tr><th scope="col">Medida</th><th scope="col">Valor</th></tr></thead><tbody>
+<tr><th scope="row">Preguntas activas con prerrequisitos</th><td>{{ q.with_prerequisites }}</td></tr>
+<tr><th scope="row">Nuevas / de ellas bloqueadas</th><td>{{ q.new }} / {{ q.blocked_new }}</td></tr>
+<tr><th scope="row">Ya desbloqueadas (acertadas al menos una vez)</th><td>{{ q.unlocked }}</td></tr>
+<tr><th scope="row">Conceptos activos sin pregunta activa</th><td>{{ q.active_nodes_without_question }}{% if q.retired_nodes %} · {{ q.retired_nodes }} con la pregunta retirada{% endif %}</td></tr>
+<tr><th scope="row">Preguntas esperando una verificación que no llega</th><td>{{ q.stuck_pending }}</td></tr>
+</tbody></table></div>
+{% if q.attention %}{{ counts('Preguntas con la etiqueta «estate atento»', q.attention, 'attention') }}{% endif %}
+
+<h2>Trabajos abiertos</h2>
+{% if stats.jobs_open %}<div class="table-wrap card"><table><caption>Trabajos del grafo que no han terminado</caption><thead><tr><th scope="col">Trabajo</th><th scope="col">En espera</th><th scope="col">En curso</th><th scope="col">Fallidos</th></tr></thead><tbody>{% for kind, statuses in stats.jobs_open.items() %}<tr><th scope="row">{{ kind | graph_label('kind') }}</th><td>{{ statuses.get('pending', 0) }}</td><td>{{ statuses.get('claimed', 0) }}</td><td>{{ statuses.get('failed', 0) }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="empty">No hay trabajos del grafo pendientes.</p>{% endif %}
+
+<h2>Coste en tokens</h2>
+{% if tok.since %}<p class="hint">Trabajos del grafo terminados desde {{ tok.since[:16] }} (el primer concepto). «Verificar» y «Corregir preguntas» incluyen las preguntas de los conceptos. Cada llamada gasta unos 12,7k tokens de entrada aunque el contenido sea pequeño: agrupar trabajos es lo que más ahorra.</p>
+<div class="table-wrap card"><table><caption>Tokens por tipo de trabajo</caption><thead><tr><th scope="col">Trabajo</th><th scope="col">Llamadas</th><th scope="col">Entrada</th><th scope="col">Salida</th><th scope="col">Segundos</th></tr></thead><tbody>{% for row in tok.by_kind %}<tr><th scope="row">{{ row.kind | graph_label('kind') }}</th><td>{{ row.calls }}</td><td>{{ row.tokens_in }}</td><td>{{ row.tokens_out }}</td><td>{{ row.seconds }}</td></tr>{% endfor %}<tr><th scope="row">Total</th><td>{{ tok.total.calls }}</td><td>{{ tok.total.tokens_in }}</td><td>{{ tok.total.tokens_out }}</td><td>{{ tok.total.seconds }}</td></tr></tbody></table></div>
+<div class="table-wrap card"><table><caption>Tokens por fuente</caption><thead><tr><th scope="col">Asignatura</th><th scope="col">Fuente</th><th scope="col">Llamadas</th><th scope="col">Entrada</th><th scope="col">Salida</th></tr></thead><tbody>{% for row in tok.by_source %}<tr><th scope="row">{{ row.course }}</th><td>{{ row.source }}</td><td>{{ row.calls }}</td><td>{{ row.tokens_in }}</td><td>{{ row.tokens_out }}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p class="empty">Aún no hay trabajos del grafo con coste registrado.</p>{% endif %}
+{% endif %}
+{% endblock %}

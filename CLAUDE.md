@@ -10,7 +10,7 @@ Flashback: sistema personal (monousuario) de repaso espaciado. Tres piezas indep
 - **`worker/`** — proceso Python *pull*: reclama trabajos al Core y llama a un backend LLM. No expone ningún puerto.
 - **`app/`** — app Android (Kotlin, Compose, Room). Solo contesta preguntas offline y sincroniza (sync v1); la administración es solo web.
 
-El plan de diseño («Flashback — Plan de implementación», hitos H0–H8) vive **fuera** del repo. Docs en `docs/` (INSTALL, UI, LLM, VERIFY, BUILDER, BACKUP, NETWORK, CHANGELOG); contrato móvil en `core/docs/CORE_MOBILE_API.md`. El servidor LLM local (Docker, llama-server/Strata) es otro proyecto, también fuera del repo.
+El plan de diseño («Flashback — Plan de implementación», hitos H0–H8) vive **fuera** del repo. Docs en `docs/` (INSTALL, UI, LLM, VERIFY, BUILDER, BACKUP, NETWORK, GRAFO, CHANGELOG); contrato móvil en `core/docs/CORE_MOBILE_API.md`. El servidor LLM local (Docker, llama-server/Strata) es otro proyecto, también fuera del repo.
 
 Idioma: texto de usuario, docs, comentarios y commits en español; identificadores de código en inglés.
 
@@ -30,9 +30,11 @@ python -m flashback_worker                           # necesita CORE_URL, WORKER
 
 # CLI del Core (migrate, devices add/list, backup, doctor...)
 flashback-core --help
+flashback-core graph {extract,advance,stats,refresh,reset-questions}   # grafo de conocimiento (docs/GRAFO.md)
 
 # Android (JDK 17, SDK 35); CI en .github/workflows/android.yml
 cd app && ./scripts/verify.sh        # = ./gradlew test lintDebug assembleDebug assembleDebugAndroidTest
+cd app && RUN_CORE_TESTS=1 ./scripts/verify.sh   # además prueba la app contra el Core de este repositorio (RealCoreTest; CORE_TEST_PYTHON)
 ```
 
 Core y Worker se instalan en un venv de usuario con `deploy/install.sh` (`~/.local/share/flashback`, config en `~/.config/flashback/*.env`, unidades systemd de usuario). La instalación **no es editable**: tras cambiar código hay que `pip install --force-reinstall --no-deps <repo>/core` (y `/worker`) en ese venv y reiniciar `flashback-core` / `flashback-worker`. El instalador nunca arranca el Worker solo. Para pruebas usa un venv aparte con instalación editable.
@@ -56,6 +58,12 @@ Markdown/PDF → ingesta (`services/ingest.py`, `chunker.py`, extractores en `se
 - `backends/codex_cli.py`: `codex exec --output-schema`, sin streaming. Envía contenido a un servicio externo: `generate`/`build` exigen `allow_external: true` (si no, el Worker no arranca; ver `config.external_allowed`). `deploy/switch-worker-profile.sh local|codex [--restart]` cambia entre perfiles; el ejemplo está en `deploy/worker-profiles.codex.example.yaml`.
 - `handlers/` (uno por tipo de trabajo) + `prompts/`; `validate.py` aplica el esquema de salida.
 - Strata (motor de `qwen36-turboquant-docker/`) no habla formato llama-server: se usa delante un adaptador (`adapter/llama_adapter.py`, fuera del repo).
+
+### Grafo de conocimiento (`docs/GRAFO.md`)
+La unidad de generación es el **nodo conceptual** (nombre, `claim`, cita literal) con aristas `requires` (prerrequisitos), no el fragmento. Una pregunta por nodo (`questions.node_id`, índice único). Trabajos pull nuevos: `extract_nodes` → `judge_nodes` → `verify_nodes` → `link_parents` → `adopt_stub` → `node_question` (+ `verify_questions`/`fix_question`, ahora en lote); el avance lo hace el Core al recibir cada resultado (`services/nodes.py`, `links.py`, `verification.py`) y `graph advance` es la red de seguridad.
+- La selección `weighted-finish-v3` (`services/planning.py`, `domain/Planning.kt`) bloquea preguntas nuevas hasta acertar sus prerrequisitos; `services/prerequisites.py` aplana los prerrequisitos y los recalcula solo antes de cada commit que toque el grafo (gancho de sesión). La app no conoce el grafo: recibe `prerequisite_question_ids`, `attention`, `unlocked_at` y `last_correct`. Los vectores portables (`core/tests/fixtures/planning_v1.json`) los comparten Core y app.
+- Los triggers del feed móvil están congelados por versión (`sync_schema_v1.py` para 0001/0005, `sync_schema_v2.py` desde 0010): un cambio del feed crea otra versión, no edita la anterior.
+- Despliegue: primero el APK y después el Core. Salud: `graph stats`, `GET /admin/graph`, `/ui/graph`.
 
 ### UI web (`core/flashback_core/ui/`)
 `router.py` (todas las rutas), `templates/` (Jinja2), `static/app.css` (CSS plano, sin build), `labels.py` (tablas de textos en español y filtros Jinja: estados, tipos de trabajo, reglas de lint). Los identificadores internos se conservan en BD/API; en pantalla se traducen vía `labels.py` — añadir un estado o tipo de trabajo nuevo implica añadir su etiqueta allí. Auth: cookie HttpOnly + CSRF, token de rol `admin`. La cabecera muestra el estado del Worker/compuerta en todas las páginas (`system_status`).

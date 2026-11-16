@@ -14,6 +14,7 @@ El acceso en `/ui/login` requiere un token con rol `admin` de `devices.conf`. Se
 - `/ui/queue`: compuerta, actividad, historial y reintentos; `/ui/queue/partial` actualiza la actividad.
 - `/ui/questions` y `/ui/questions/{id}`: consulta y filtros de preguntas.
 - `/ui/verification`: marcas pendientes y resultados recientes, preguntas retiradas y calidad por modelo y plantilla. «Revisar marcadas ahora» crea un lote con las marcas elegibles, incluso por debajo de `FLAG_BATCH_SIZE`. El backend mostrado corresponde a la última ejecución del revisor; la configuración actual vive en el Worker. Codex envía el contenido de los fragmentos a un servicio externo.
+- `/ui/graph`: salud del grafo de conceptos, de solo lectura (`graph stats` en el CLI y `GET /admin/graph` en JSON). Resume los conceptos por estado, su forma (hojas, concentradores, profundidad, raíces sin prerrequisito), el origen del conocimiento y la etiqueta «estate atento», los veredictos del juez de duplicados, las preguntas bloqueadas por un prerrequisito sin acertar, las atascadas, los trabajos abiertos o fallidos y el coste en tokens por tipo de trabajo y por fuente. Muestra avisos cuando algo requiere atención (preguntas atascadas, trabajos fallidos, conceptos sin padre, definiciones pendientes). Ver [GRAFO.md](GRAFO.md).
 - `/ui/stats`: cobertura de fragmentos vigentes por asignatura, repasos diarios de los últimos 30 días en la zona horaria configurada, recuperabilidad media FSRS actual, tasa de aciertos y preguntas difíciles con al menos tres repasos en ese periodo.
 
 En el panel de calidad, las tasas sin datos suficientes aparecen como «Sin datos». El porcentaje de marcas con razón se calcula sobre las marcas revisadas y es la señal de calidad más fiable; las preguntas importadas sin ejecución de generación no aparecen en el desglose por modelo y plantilla.
@@ -37,6 +38,6 @@ La estructura automática conserva la de una única fuente base y es libre con v
 
 - Los estados internos se muestran en español llano (`labels.py`): «En espera/En curso/Hecho/Fallido/Cancelado», «Pendiente de verificar/Activa/…», «Con errores» en lugar de `error`, etc. Los identificadores originales siguen en la API y en el atributo `title` de los elementos.
 - La cabecera muestra en todas las pantallas un indicador del sistema (Worker conectado, compuerta, trabajos en espera) que enlaza a la cola.
-- Navegación: Inicio, Asignaturas, Preguntas, «Trabajo de la IA» (generar, cola, verificación, constructor, fuentes), Estadísticas, Ayuda, Ajustes.
+- Navegación: Inicio, Asignaturas, Preguntas, Estadísticas, Grafo, «Trabajo de la IA» (generar, cola, verificación, constructor, fuentes), Ayuda, Ajustes.
 - Cada pantalla de proceso lleva un texto de qué es y qué hacer, y un bloque plegable de ayuda.
 - El informe de lint del apunte se agrupa por regla con una explicación y una acción sugerida (`LINT_RULES` en `labels.py`).

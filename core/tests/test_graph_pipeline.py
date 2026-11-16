@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from flashback_core.models import Job, Node, NodeAlias, NodeEdge, NodeEvidence, Question
-from flashback_core.services import nodes as graph
+from flashback_core.services import graph_health, nodes as graph
 from flashback_core.services.results import validate_output
 from tests.conftest import NOTES_MD, headers
 from tests.helpers import setup_document
@@ -294,8 +294,8 @@ def test_unique_question_per_node(session, settings, doc):
 def test_graph_stats(client, session, settings, doc):
     chunk = chunk_with(doc, "BFS recorre")
     run_extraction(client, session, settings, chunk, node_item("BFS", "BFS recorre un grafo por niveles.", BFS_QUOTE))
-    stats = graph.graph_stats(session)
-    assert stats["nodes_by_status"] == {"candidate": 1}
+    stats = graph_health.graph_stats(session)
+    assert stats["nodes"]["by_status"] == {"candidate": 1} and stats["nodes"]["active"] == 0
 
 
 def test_same_edge_from_subject_requires_and_judge_is_created_once(client, session, settings, doc):
