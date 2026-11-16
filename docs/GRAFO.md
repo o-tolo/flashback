@@ -65,15 +65,16 @@ Reglas que conviene recordar:
 ```bash
 flashback-core migrate                                  # 0009 (grafo) y 0010 (desbloqueo y prerrequisitos en el feed)
 python deploy/embedding-server/server.py --port 11435   # google/embeddinggemma-2 en CPU (torch, torchvision, Pillow)
+flashback-core reindex-embeddings --embed               # si cambia el modelo o la dimensión: vacía y vectoriza fragmentos y preguntas en lotes (~5 min para 518 fragmentos en CPU)
 flashback-core backup                                   # obligatorio antes de vaciar las preguntas
-flashback-core graph reset-questions --yes              # D15: borra las preguntas anteriores, su estado y su historial
+flashback-core graph reset-questions --yes [--course <slug>]   # D15: borra las preguntas anteriores, su estado y su historial (de todas las asignaturas, o solo de una)
 flashback-core graph extract --course <slug> [--heading "Capítulo 3"] [--limit N] [--force]
 flashback-core graph advance                            # embeddings pendientes, preguntas sin crear o sin verificar, consolidación
 flashback-core graph stats                              # métricas en JSON
 flashback-core graph refresh                            # recalcula prerrequisitos y etiquetas (normalmente automático)
 ```
 
-El Worker necesita un perfil `generate` y `verify`; con Codex exige `allow_external: true` porque el contenido sale del equipo. Ajustes (`core.env`):
+El Worker necesita un perfil `generate` y `verify`; con Codex exige `allow_external: true` porque el contenido sale del equipo. Los trabajos del grafo son lotes más largos que una pregunta suelta: en el Capítulo 3 tardaron de 5 a 14 s de media y 23 s como máximo (`node_question`), con la prueba usando `generate.timeout_s: 150`; un perfil de 40 s deja poco margen en documentos mayores. Ajustes (`core.env`):
 
 | Variable | Valor por defecto | Para qué |
 | --- | --- | --- |
@@ -86,6 +87,7 @@ El Worker necesita un perfil `generate` y `verify`; con Codex exige `allow_exter
 | `GENERATION_NEIGHBOR_CHARS` | 1200 | Contexto contiguo (apartado anterior y siguiente) para extraer y verificar. |
 | `SELECTION_VERSION` | `weighted-finish-v3` | Algoritmo de selección que publica el Core. |
 | `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_DIM` | `http://127.0.0.1:11435`, `google/embeddinggemma-2`, 768 | Servidor de embeddings. |
+| `EMBEDDING_BATCH`, `EMBEDDING_TIMEOUT_S` | 8, 30 | Fragmentos por petición al vectorizar en bloque; en CPU una petición con 32 ya tarda ~20 s. |
 
 ## Salud del grafo
 

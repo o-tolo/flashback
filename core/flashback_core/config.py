@@ -294,6 +294,9 @@ class Settings(BaseSettings):
     ## @brief Limita las preguntas pendientes por tanda de reintentos de vectorización.
     # @details Admite de 1 a 500 preguntas por lote, sin fijar un intervalo temporal.
     embedding_retry_batch: int = Field(default=100, ge=1, le=500)
+    ## @brief Fragmentos por petición cuando se vectorizan en bloque (`reindex-embeddings --embed`).
+    # @note En CPU, embeddinggemma-2 da ~2 fragmentos/s: una petición con 32 ya tarda ~20 s y con 96 supera EMBEDDING_TIMEOUT_S (30).
+    embedding_batch: int = Field(default=8, ge=1, le=64)
 
     ## @brief Recupera la ruta validada de la base SQLite bajo data_dir.
     # @param self Configuración que aporta la raíz del almacén a data_path.

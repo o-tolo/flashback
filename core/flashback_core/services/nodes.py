@@ -878,9 +878,17 @@ def process_node_question(session, job, output, settings, embedder, run):
 # Mantenimiento
 # ---------------------------------------------------------------------------------------------------------------------
 
-def reset_questions(session) -> int:
-    """Borra las preguntas anteriores al grafo (D15). El llamador hace la copia de seguridad antes."""
-    count = session.execute(text("SELECT COUNT(*) FROM questions")).scalar()
-    for table in ("question_flags", "review_logs", "question_states", "vec_questions", "questions"):
-        session.execute(text(f"DELETE FROM {table}"))
+def reset_questions(session, course_id: int | None = None) -> int:
+    """Borra las preguntas anteriores al grafo (D15), con su estado, historial y marcas. El llamador hace la copia de seguridad antes.
+
+    Con `course_id` solo borra las de esa asignatura (el resto conserva preguntas y repasos); sin él, todas.
+    """
+    scope = "" if course_id is None else " WHERE course_id=:course"
+    params = {} if course_id is None else {"course": course_id}
+    count = session.execute(text(f"SELECT COUNT(*) FROM questions{scope}"), params).scalar()
+    for table, column in (("question_flags", "question_id"), ("review_logs", "question_id"), ("question_states", "question_id"),
+                          ("vec_questions", "question_id")):
+        clause = "" if course_id is None else f" WHERE {column} IN (SELECT id FROM questions WHERE course_id=:course)"
+        session.execute(text(f"DELETE FROM {table}{clause}"), params)
+    session.execute(text(f"DELETE FROM questions{scope}"), params)
     return count

@@ -4,6 +4,18 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Preparación del despliegue del grafo: embeddings como servicio y vectorización por lotes (2026-11-16, rama `feat/grafo-conceptos`)
+
+- **Hallazgo**: en las dos pruebas del Capítulo 3 los 518 fragmentos no tenían vector. Tras `reindex-embeddings` los fragmentos solo se vectorizaban al reingerir el documento, en una única petición con
+  todos sus fragmentos; con `google/embeddinggemma-2` en CPU (~2 fragmentos/s; 96 fragmentos tardan ~50 s) eso supera `EMBEDDING_TIMEOUT_S` (30 s), el cliente devuelve «sin vector» y quedan pendientes para
+  siempre. Consecuencia: `link_parents` recuperó los chunks candidatos solo con BM25 y encabezado, no con la recuperación híbrida de la que se midió el 69 %. Los nodos sí tenían vector (se vectorizan en
+  lotes pequeños en el pipeline).
+- **`pending_embeddings.retry_chunks`** y **`flashback-core reindex-embeddings --embed`**: vectorizan los fragmentos vigentes en peticiones de `EMBEDDING_BATCH` (8) y las preguntas pendientes, con una escritura corta por lote
+  y avisando si el servicio no responde. No cambia la ingesta ni el reintento de preguntas existentes.
+- **`graph reset-questions --course <slug>`**: borra solo las preguntas (con su estado, historial, marcas y vectores) de una asignatura; sin la opción sigue borrando las de todas. En la BD real de Flashback el borrado global eliminaría
+  728 preguntas activas de 4 asignaturas y 208 repasos, de los que `ia` solo aporta 102 y 81.
+- **`deploy/systemd/flashback-embeddings.service`**: plantilla de la unidad de usuario del servidor de embeddings (CPU, `127.0.0.1:11435`, `HF_HUB_OFFLINE=1`).
+
 ## Grafo G9: salud del grafo, UI, CLI y cierre de la documentación (2026-11-16, rama `feat/grafo-conceptos`)
 
 Cierra el plan de `GRAFO.md` (G2–G9). Código y pruebas de la etapa anterior sin cambios de comportamiento; esta añade medición y documentación.

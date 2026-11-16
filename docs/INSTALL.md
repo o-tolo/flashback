@@ -23,6 +23,14 @@ unos 1,5 GB la primera vez y se ejecuta en float32). Cambiar de modelo o de dime
 `flashback-core reindex-embeddings` con las nuevas variables `EMBEDDING_*`; la ausencia del
 servidor deja embeddings pendientes sin bloquear el repaso.
 
+**Como servicio de usuario.** `deploy/systemd/flashback-embeddings.service` es la plantilla (`@EMBEDDINGS_DIR@`). Copia `server.py` y un venv con `torch` (CPU), `torchvision`,
+`sentence-transformers`, `fastapi` y `uvicorn` a `~/.local/share/flashback-embeddings/` (`venv/` y `server.py`), renderiza la unidad en `~/.config/systemd/user/` y ejecuta
+`systemctl --user enable --now flashback-embeddings`. La unidad fija `HF_HUB_OFFLINE=1`: la primera vez el modelo debe estar ya en `~/.cache/huggingface` (arranca el servidor una vez sin esa variable para descargarlo).
+
+**Vectorizar tras cambiar de modelo.** `flashback-core reindex-embeddings --embed` vacía los vectores y vectoriza fragmentos y preguntas en lotes de `EMBEDDING_BATCH` (8). Hace falta porque en
+CPU (~2 fragmentos/s) una sola petición con todos los fragmentos de un documento supera `EMBEDDING_TIMEOUT_S` (30 s): el cliente devuelve «sin vector» y esos fragmentos quedaban sin vectorizar
+(sin sus vectores, `link_parents` recupera chunks solo por BM25 y encabezado).
+
 ## Con el instalador
 
 Desde la raíz de una copia del repositorio, con tu usuario habitual:
@@ -194,4 +202,5 @@ la herramienta de [LLM.md](LLM.md).
 1. **Instala primero el APK** y después actualiza el Core: el Core publica `weighted-finish-v3` y un APK anterior lo rechaza (`ProtocolException`; conserva su réplica y sus respuestas).
 2. Haz una copia (`flashback-core backup`) y `flashback-core migrate`: aplica `0009` (tablas del grafo) y `0010` (desbloqueo y prerrequisitos en el feed móvil, que se vuelve a capturar). Los móviles hacen un bootstrap nuevo porque cambia `selection_version`.
 3. Levanta el servidor de embeddings (`deploy/embedding-server/server.py`) y comprueba `EMBEDDING_*` en `core.env`; el grafo necesita `google/embeddinggemma-2` (768 dimensiones). Si cambias de modelo: `flashback-core reindex-embeddings`.
-4. Para estrenar el grafo sobre apuntes ya ingeridos, sigue [GRAFO.md](GRAFO.md#operar-el-grafo): `graph reset-questions` borra las preguntas anteriores y su historial, así que exige la copia previa y `--yes`.
+4. Tras cambiar de modelo de embeddings, `flashback-core reindex-embeddings --embed` (el servidor debe estar arriba).
+5. Para estrenar el grafo sobre apuntes ya ingeridos, sigue [GRAFO.md](GRAFO.md#operar-el-grafo): `graph reset-questions` borra las preguntas anteriores y su historial (con `--course <slug>`, solo los de esa asignatura), así que exige la copia previa y `--yes`.

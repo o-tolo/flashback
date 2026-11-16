@@ -41,6 +41,43 @@ def migrate(settings):
     command.upgrade(alembic_config(settings), "head")
 
 
+def embed_pending(settings, embedder=None, out=print) -> int:
+    """Vectoriza en lotes pequeños los fragmentos y las preguntas pendientes; una escritura corta por lote. 0 si no queda nada."""
+    from .services.embeddings import EmbeddingClient
+    from .services.pending_embeddings import retry_chunks, retry_questions
+    embedder = embedder or EmbeddingClient(settings)
+    engine = make_engine(settings)
+    factory = make_session_factory(engine)
+    done = 0
+    try:
+        while True:
+            with factory() as session:
+                stats = retry_chunks(session, settings, embedder, settings.embedding_batch)
+                session.commit()
+            done += stats["embedded"]
+            if stats["pending"]:
+                out(f"El servicio de embeddings no responde: quedan {stats['pending']} fragmentos sin vector ({done} hechos). Reintenta con `reindex-embeddings --embed`.")
+                return 1
+            if not stats["embedded"]:
+                break
+            out(f"{done} fragmentos vectorizados")
+        embedded_questions = 0
+        while True:
+            with factory() as session:
+                questions = retry_questions(session, settings, embedder, settings.embedding_retry_batch)
+                session.commit()
+            if questions["pending"]:
+                out(f"El servicio de embeddings no responde: quedan {questions['pending']} preguntas sin vector.")
+                return 1
+            if not questions["embedded"]:
+                break
+            embedded_questions += questions["embedded"]
+        out(f"Listo: {done} fragmentos y {embedded_questions} preguntas vectorizados.")
+        return 0
+    finally:
+        engine.dispose()
+
+
 def reindex(settings):
     engine = make_engine(settings)
     try:
@@ -162,8 +199,14 @@ def graph_command(settings, args):
                 print(json.dumps(graph_stats(session), ensure_ascii=False, indent=2, default=str))
             elif args.graph_action == "reset-questions":
                 if not args.yes:
-                    raise ValueError("Borra todas las preguntas, su estado y su historial. Haz antes `flashback-core backup` y repite con --yes")
-                print(f"{graph.reset_questions(session)} preguntas borradas")
+                    raise ValueError("Borra las preguntas (todas, o las de --course), su estado y su historial. Haz antes `flashback-core backup` y repite con --yes")
+                course_id = None
+                if args.course:
+                    course = session.scalar(sa_select(Course).where(Course.slug == args.course))
+                    if course is None:
+                        raise ValueError(f"No existe el curso {args.course}")
+                    course_id = course.id
+                print(f"{graph.reset_questions(session, course_id)} preguntas borradas" + (f" de {args.course}" if args.course else " (todas las asignaturas)"))
                 session.commit()
     finally:
         engine.dispose()
@@ -242,6 +285,9 @@ def main(argv=None):
     for name in ("doctor", "migrate", "backup", "reindex-embeddings"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--data-dir", type=Path)
+        if name == "reindex-embeddings":
+            cmd.add_argument("--embed", action="store_true",
+                             help="después de vaciar los vectores, vectoriza fragmentos y preguntas en lotes pequeños (necesita el servidor de embeddings)")
     cmd = sub.add_parser("restore")
     cmd.add_argument("--db", required=True, type=Path)
     cmd.add_argument("--reviews", type=Path)
@@ -259,6 +305,7 @@ def main(argv=None):
         graph_sub.add_parser(name).add_argument("--data-dir", type=Path)
     reset = graph_sub.add_parser("reset-questions")
     reset.add_argument("--yes", action="store_true")
+    reset.add_argument("--course", help="borra solo las preguntas de esta asignatura; sin él se borran las de todas")
     reset.add_argument("--data-dir", type=Path)
     devices = sub.add_parser("devices")
     device_sub = devices.add_subparsers(dest="device_action", required=True)
@@ -284,6 +331,8 @@ def main(argv=None):
             restore(settings, args.db, args.reviews, args.force)
         elif args.action == "reindex-embeddings":
             reindex(settings)
+            if args.embed:
+                return embed_pending(settings)
         elif args.action == "graph":
             graph_command(settings, args)
         elif args.action == "devices":
