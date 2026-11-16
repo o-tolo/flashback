@@ -127,7 +127,7 @@ private fun Modifier.semanticsStatus(): Modifier = this.then(Modifier.semantics 
         }
         Panel {
             Text("Flashback ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${if (BuildConfig.DEBUG) "debug" else "release"}", style = MaterialTheme.typography.titleSmall)
-            Text("Room v2 · Core–Mobile v1 · ${data.meta?.parameters?.selection_version ?: "—"} · FSRS local hasta sincronizar", style = MaterialTheme.typography.bodySmall, color = fb.soft)
+            Text("Room v4 · Core–Mobile v1 · ${data.meta?.parameters?.selection_version ?: "—"} · FSRS local hasta sincronizar", style = MaterialTheme.typography.bodySmall, color = fb.soft)
             Text("Actualizar: instala el APK firmado con la misma clave usando adb install -r. Las migraciones de BD conservan datos; una versión de esquema desconocida falla sin borrar.", style = MaterialTheme.typography.bodySmall, color = fb.soft)
             GhostButton("Abrir historial local", { nav.navigate("history") })
         }

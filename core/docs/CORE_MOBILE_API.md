@@ -51,8 +51,12 @@ Todos los instantes de esta API son ISO 8601 con UTC (`Z` o `+00:00`).
           "state": "new",
           "reps": 0,
           "lapses": 0,
-          "last_review": null
-        }
+          "last_review": null,
+          "unlocked_at": null,
+          "last_correct": null
+        },
+        "prerequisite_question_ids": ["7d9f0c1e-0a53-4a77-9c2e-1d6f1c5a0b11"],
+        "attention": null
       }
     }
   ],
@@ -75,7 +79,7 @@ Todos los instantes de esta API son ISO 8601 con UTC (`Z` o `+00:00`).
     "daily_question_budget": 10000,
     "daily_review_goal": 20,
     "distractors_shown": 3,
-    "selection_version": "weighted-finish-v2",
+    "selection_version": "weighted-finish-v3",
     "offline_rescheduling": false
   },
   "generated_at": "2026-10-19T12:00:00Z"
@@ -88,6 +92,20 @@ respuestas reales, no se construyen en cliente. Los
 bootstrap, lote offline, confirmaciones, deltas, plan, overview/racha y worker.
 Los genera `test_core_e2e.py` contra SQLite real. El
 [OpenAPI efectivo](test-results/core-openapi.json) se obtiene de la ruta autenticada.
+
+**Grafo (G7, selección v3).** La app no conoce el grafo de conceptos: cada pregunta trae solo
+sus prerrequisitos ya resueltos.
+
+| Campo | Significado |
+| --- | --- |
+| `prerequisite_question_ids` | Ids de las preguntas **activas** de las que depende (AND). El Core aplana los padres sin artefacto activo (stub, nodo sin pregunta, pregunta suspendida o retirada): se mira a *sus* padres. Lista vacía = sin prerrequisitos. |
+| `attention` | `inferred` o `external` (el nodo no tiene cita textual) o `conflict` (contradice a otro nodo); `null` si no. Se retira sola cuando llega evidencia textual. |
+| `state.unlocked_at` | Instante UTC del **primer acierto**; monótono (no se revierte aunque después se falle). `null` si nunca se acertó. |
+| `state.last_correct` | Resultado de la última respuesta canónica, o `null`. |
+
+Un `prerequisite_question_ids` o un `attention` que cambia publica una revisión nueva de la pregunta afectada, igual que
+una respuesta. Un id que no esté en la réplica (pregunta retirada, no repasable o aún no descargada) se trata como
+desbloqueado. Las respuestas que llegan tarde adelantan `unlocked_at`: la reconciliación es el mínimo.
 
 Las otras entidades son `course` (id, slug, name, description, review_group_id,
 tags, created_at, updated_at) y `review_group` (id, name, weight, enabled,
@@ -207,10 +225,18 @@ incluyen todos los grupos habilitados. Manual exige filtros explícitos y puede
 incluir grupos deshabilitados. Filtro desconocido: 404; petición inválida: 422.
 El cliente puede construir el mismo conjunto desde su catálogo y parámetros.
 
-Reglas **weighted-finish-v2** (v1 sigue disponible con `SELECTION_VERSION=weighted-finish-v1`; el móvil acepta ambas):
+Reglas **weighted-finish-v3** (v2 y v1 siguen disponibles con `SELECTION_VERSION`; v1 y v2 ignoran el grafo). Un APK
+anterior rechaza v3 con `ProtocolException`: instalar primero la app y después actualizar el Core:
 
 1. Excluir preguntas no activas, inválidas o sin estado, y due futuro. `new` exige
    estado new, reps=0, last_review=null. Vencidas: las demás con due <= ahora.
+   **v3, bloqueo:** una pregunta *nueva* queda excluida mientras alguna de sus
+   `prerequisite_question_ids` presente en el catálogo tenga `state.unlocked_at = null`. Solo afecta a las nuevas: una
+   contestada ya estuvo desbloqueada. No depende del curso ni del grupo del prerrequisito.
+   **v3, propagación del fallo:** si la **última** respuesta de un hijo fue incorrecta (`last_correct = false`) y el
+   prerrequisito inmediato no se ha repasado después (`last_review` ausente o anterior a la del hijo; a igualdad cuenta como
+   repasado), ese prerrequisito es elegible aunque su `due` sea futuro. Solo el inmediato, nunca abuelos; un prerrequisito
+   nuevo no cuenta; FSRS no cambia. No se ordena por impacto ni por número de descendientes.
 2. **Cupos diarios opcionales**: por defecto valen 10000 (el máximo admitido), es decir, no hay
    límite y la sesión solo la acota el tamaño que pide el usuario. Si se bajan:
    presupuesto `daily_question_budget - reviews_today`. Cada log aceptado consume

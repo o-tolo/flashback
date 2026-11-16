@@ -157,6 +157,9 @@ def add_edge(session, parent_id: str, child_id: str, kind: str, run_id: int | No
     created = session.execute(sqlite_insert(NodeEdge).values(
         parent_id=parent_id, child_id=child_id, type=kind, run_id=run_id, created_at=utcnow()
     ).on_conflict_do_nothing()).rowcount
+    if created == 1:
+        from .prerequisites import mark_dirty
+        mark_dirty(session)  # SQL directo: el ORM no ve la arista nueva
     return created == 1
 
 

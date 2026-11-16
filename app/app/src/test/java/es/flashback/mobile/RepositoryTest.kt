@@ -112,6 +112,7 @@ class RepositoryTest {
         val question = samplePages().flatMap { it.records }.first { it.entity == "question" && it.id == session.items[0].question.id }
         coordinator.applyDeltaPage(repository.meta<ReplicaMeta>("replica")!!,samplePages().last().copy(records=listOf(question.copy(revision=question.revision + 100)),next_cursor="done",has_more=false),setOf(id))
         assertNotNull(repository.store.archive(id)!!.reconciledAt); assertTrue(repository.store.archive(id)!!.countsInUsage)
+        assertNull(repository.store.progress(session.items[0].question.id))  // el estado provisional del desbloqueo se sustituye por el canónico
     }
     @Test fun thirtyDaysWithoutCore() = runBlocking {
         val original = repository.meta<ReplicaMeta>("replica")!!
@@ -340,5 +341,77 @@ class RepositoryTest {
         assertEquals(SyncResult.SUCCESS,SyncCoordinator(repo).sync(true))
         assertNotEquals(old.activeGeneration,repo.meta<ReplicaMeta>("replica")!!.activeGeneration)
         assertEquals(row,repo.store.entry(row.id)); assertEquals(s.items,repo.session(s.id).items.mapIndexed { i,item -> if (i==0) item.copy(reviewId=null,correct=null,selectedOptionId=null,elapsedMs=0) else item })
+    }
+
+    // ---- G8: bloqueo por prerrequisitos, desbloqueo local y propagación del fallo (selección v3) ----
+    private val later = now.plusSeconds(86400)
+    private val graphCriteria = Criteria(mode = "manual", courseSlugs = listOf("graph"), limit = 10)
+    private fun graphState(state: String = "new", due: Instant? = null, lastReview: Instant? = null, reps: Long = 0, unlocked: Instant? = null, lastCorrect: Boolean? = null) =
+        QuestionState(if (state == "new") 0.0 else 10.0, if (state == "new") 0.0 else 5.0, due?.toString(), state, reps, 0, lastReview?.toString(), unlocked?.toString(), lastCorrect)
+    /** Catálogo mínimo: un curso «graph» con las preguntas dadas, clonadas de una del ejemplo. Devuelve sus ids en el mismo orden. */
+    private suspend fun graph(version: String, vararg specs: Pair<QuestionState, (List<String>) -> List<String>>): List<String> {
+        val original = repository.meta<ReplicaMeta>("replica")!!
+        repository.putMeta("replica", original.copy(parameters = original.parameters.copy(selection_version = version, offline_rescheduling = true, daily_review_goal = 1,
+            daily_question_budget = 500, new_questions_per_day = 500), daily_usage = DailyUsage("2026-03-30", 0, 0, 500, 500)))
+        val source = repository.store.records(original.activeGeneration).first { it.entity == "question" && !it.deleted }
+        val template = decode<Question>(source.json!!)
+        val course = Course(99, "graph", "Grafo", "", 1, emptyList(), "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+        repository.store.putRecord(ReplicaRow(original.activeGeneration, "course", "99", 1000, false, 0, 1, wire.encodeToString(course)))
+        val ids = specs.map { UUID.randomUUID().toString() }
+        specs.forEachIndexed { i, (state, parents) ->
+            val q = template.copy(id = ids[i], course_id = 99, state = state, prerequisite_question_ids = parents(ids))
+            repository.store.putRecord(source.copy(id = ids[i], revision = 1001L + i, courseId = 99, json = wire.encodeToString(q)))
+        }
+        return ids
+    }
+    private suspend fun planIds(at: Instant = now) = repository.plan(graphCriteria, at).items.map { it.question.id }
+    private suspend fun answerFirst(correct: Boolean, at: Instant = now) {
+        val session = repository.createSession(graphCriteria, at); val item = session.items[0]
+        repository.answer(session.id, 0, if (correct) item.correctOptionId else item.options.first { it.id != item.correctOptionId }.id, 5000, at)
+        repository.advance(session.id, 0)
+    }
+    @Test fun aNewQuestionIsBlockedUntilItsParentIsAnsweredCorrectlyEvenOffline() = runBlocking {
+        val (parent, child) = graph(SELECTION_V3, graphState() to { _ -> emptyList() }, graphState() to { ids -> listOf(ids[0]) })
+        assertEquals(listOf(parent), planIds())
+        answerFirst(correct = true)
+        assertNotNull(repository.store.progress(parent)!!.unlockedAt)
+        assertEquals(listOf(child), planIds())  // sin sincronizar ni conexión: el acierto local habilita al hijo en la siguiente planificación
+    }
+    @Test fun aWrongAnswerDoesNotUnlockAndLaterCorrectOneDoes() = runBlocking {
+        val (parent, child) = graph(SELECTION_V3, graphState() to { _ -> emptyList() }, graphState() to { ids -> listOf(ids[0]) })
+        answerFirst(correct = false)
+        assertNull(repository.store.progress(parent)!!.unlockedAt); assertFalse(repository.store.progress(parent)!!.lastCorrect)
+        assertTrue(planIds().isEmpty())  // el padre aún no vence y el hijo sigue bloqueado
+        assertEquals(listOf(parent), planIds(later))
+        answerFirst(correct = true, at = later)
+        assertEquals(later.toString(), repository.store.progress(parent)!!.unlockedAt)
+        assertEquals(listOf(child), planIds(later))
+    }
+    @Test fun unlockingIsMonotoneAndAMissingPrerequisiteDoesNotBlock() = runBlocking {
+        val (_, child, orphan) = graph(SELECTION_V3,
+            graphState("review", due = later.plusSeconds(86400), lastReview = now.minusSeconds(3600), reps = 3, unlocked = now.minusSeconds(86400), lastCorrect = false) to { _ -> emptyList() },
+            graphState() to { ids -> listOf(ids[0]) },
+            graphState() to { _ -> listOf(UUID.randomUUID().toString()) })
+        assertEquals(setOf(child, orphan), planIds().toSet())  // olvidar al padre no vuelve a bloquear; un id ausente del catálogo no bloquea
+    }
+    @Test fun aFailedChildMakesItsImmediateParentDueUntilReviewed() = runBlocking {
+        val (parent, child) = graph(SELECTION_V3,
+            graphState("review", due = now.plusSeconds(5 * 86400), lastReview = now.minusSeconds(3 * 86400), reps = 3, unlocked = now.minusSeconds(9 * 86400), lastCorrect = true) to { _ -> emptyList() },
+            graphState("review", due = now.plusSeconds(86400), lastReview = now.minusSeconds(3600), reps = 2, unlocked = now.minusSeconds(86400), lastCorrect = false) to { ids -> listOf(ids[0]) })
+        assertEquals(listOf(parent), planIds())  // el padre vence por el fallo del hijo; el hijo aún no vence
+        answerFirst(correct = true)
+        assertTrue(child !in planIds() && parent !in planIds())  // el padre se repasó después del fallo: deja de estar vencido
+    }
+    @Test fun olderSelectionVersionsIgnoreTheGraph() = runBlocking {
+        val (parent, child) = graph(SELECTION_V2, graphState() to { _ -> emptyList() }, graphState() to { ids -> listOf(ids[0]) })
+        assertEquals(setOf(parent, child), planIds().toSet())
+    }
+    @Test fun effectiveQuestionKeepsTheEarliestUnlockAndTheNewestResult() {
+        val source = samplePages().flatMap { it.records }.first { it.entity == "question" && !it.deleted }.question()
+        val canonical = source.copy(state = source.state.copy(unlocked_at = "2026-03-01T10:00:00Z", last_correct = true, last_review = "2026-03-20T10:00:00Z"))
+        val newer = effectiveQuestion(canonical, null, ProgressRow(source.id, "2026-03-30T10:00:00Z", false, "2026-03-30T10:00:00Z", "log"))
+        assertEquals("2026-03-01T10:00:00Z", newer.state.unlocked_at); assertEquals(false, newer.state.last_correct); assertEquals("2026-03-30T10:00:00Z", newer.state.last_review)
+        val older = effectiveQuestion(canonical, null, ProgressRow(source.id, null, false, "2026-03-10T10:00:00Z", "log"))
+        assertEquals(true, older.state.last_correct); assertEquals("2026-03-20T10:00:00Z", older.state.last_review)  // lo canónico es posterior: manda
     }
 }

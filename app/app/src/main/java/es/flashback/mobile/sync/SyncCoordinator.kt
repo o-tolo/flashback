@@ -129,7 +129,7 @@ class SyncCoordinator(private val repository: Repository) {
         ids.forEach { id -> store.archive(id)?.let { row ->
             if (row.reconciledAt == null && repository.meta<Boolean>("canonical_seen:$id") == true) {
                 store.putArchive(row.copy(reconciledAt = page.generated_at, countsInUsage = row.state == "acknowledged" && row.outcome?.let { decode<Outcome>(it).status != "unknown_question" } == true))
-                if (store.outbox().none { it.questionId == row.questionId }) store.deleteProvisional(row.questionId)
+                if (store.outbox().none { it.questionId == row.questionId }) { store.deleteProvisional(row.questionId); store.deleteProgress(row.questionId) }
                 store.deleteMeta("canonical_seen:$id")
             }
         } }

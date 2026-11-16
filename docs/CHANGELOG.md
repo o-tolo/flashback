@@ -4,6 +4,49 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Grafo G8: app Android con `weighted-finish-v3`, desbloqueo local y etiqueta «estate atento» (2026-11-16, rama `feat/grafo-conceptos`)
+
+**Orden de despliegue:** instalar primero este APK y después actualizar el Core a G7 (`selection_version` por defecto `weighted-finish-v3`); un APK
+anterior rechaza v3 con `ProtocolException` y conserva su réplica y sus respuestas.
+
+- **Protocolo**: `Question.prerequisite_question_ids` y `attention`, `QuestionState.unlocked_at` y `last_correct`, todos con valor por defecto (una réplica
+  guardada antes de G8 sigue decodificando). `validate()` rechaza una etiqueta desconocida, un id repetido, uno que no sea UUID y una pregunta que dependa
+  de sí misma. `Parameters.validate` acepta `weighted-finish-v3`.
+- **Room 3 → 4** (`MIGRATION_3_4`): tabla `provisional_progress(question_id, unlocked_at, last_correct, last_answer_at, applied_through_log_id)`. Es el estado
+  provisional del desbloqueo, independiente del FSRS provisional: funciona aunque `offline_rescheduling` sea falso. Se escribe en `Repository.answer` y se
+  borra cuando el Core confirma la respuesta (`SyncCoordinator.reconcile`) o al cambiar de Core.
+- **Selección v3** (`Planning.blockedNew`, `Planning.failureDue`, `Repository.planInTransaction`): mismas reglas y mismos vectores portables que el Core
+  (`gate_cases` de `planning_v1.json`). Se calculan sobre todas las preguntas del catálogo, no solo las de las asignaturas elegidas. El estado efectivo de una
+  pregunta (`effectiveQuestion`) es el del Core con lo contestado sin sincronizar encima: el desbloqueo es el mínimo de ambos (monótono) y el último
+  resultado y repaso son los locales si son posteriores. El desbloqueo local es inmediato en la **siguiente planificación** (una sesión ya creada no cambia sus
+  preguntas); sin conexión, un acierto en el padre habilita a los hijos al crear la siguiente sesión.
+- **Etiqueta «estate atento»** en la pantalla de estudio cuando `attention` no es nulo (`Planning.attentionText`).
+- **Tests**: 53 unitarios en verde (los nuevos: vectores de bloqueo y propagación, campos opcionales y su validación, v3 aceptada, `effectiveQuestion`, y en
+  `RepositoryTest` el desbloqueo sin conexión, un fallo que no desbloquea, la monotonía, el prerrequisito ausente, la propagación del fallo y que v2 ignore el
+  grafo), `MigrationTest` 1→4, `lintDebug`, `assembleDebug`, `assembleDebugAndroidTest` y `RealCoreTest` contra el Core de este repositorio. **No se han
+  ejecutado** los tests instrumentados (`connectedDebugAndroidTest`): no hay dispositivo.
+
+## Grafo G7: bloqueo por prerrequisitos y selección `weighted-finish-v3` en el Core (2026-11-16, rama `feat/grafo-conceptos`)
+
+Plan en `GRAFO.md` §8. Core solamente; la app (G8) debe instalarse **antes** de actualizar el Core: un APK anterior rechaza `weighted-finish-v3`
+con `ProtocolException`. Cambiar `selection_version` cambia la huella de parámetros y los móviles hacen un bootstrap nuevo.
+
+- **Migración `0010`**: `questions.prerequisites` (JSON) y `questions.attention`; rellena `question_states.unlocked_at` y `last_correct` desde
+  `review_logs`; instala `sync_schema_v2` (los triggers de `questions` y `question_states` publican los campos nuevos; v1 sigue congelado) y
+  vuelve a capturar las preguntas en el feed.
+- **Desbloqueo desde el historial** (`replay.apply_progress`, usado por reseñas, `repair_question_states` y el CLI): `unlocked_at` es el primer acierto
+  por fecha de respuesta (monótono; una respuesta antigua que llega tarde lo adelanta) y `last_correct` el resultado de la última.
+- **Prerrequisitos efectivos** (`services/prerequisites.py`): aplana los padres sin pregunta activa (transparencia, §8.2) y deriva `attention` del nodo
+  (`inferred`/`external`/`conflict`). Se recalcula solo antes de cada commit que toque nodos, aristas o preguntas de nodo (gancho de sesión) y
+  escribe únicamente lo que cambia, de modo que los triggers publican una revisión nueva de la pregunta afectada. `graph refresh` lo fuerza.
+- **Feed**: `QuestionDTO.prerequisite_question_ids` y `attention`; `StateDTO.unlocked_at` y `last_correct` (con valor por defecto: los snapshots
+  anteriores siguen validando).
+- **`weighted-finish-v3`** (ahora por defecto; v1 y v2 siguen disponibles): excluye las preguntas *nuevas* con algún prerrequisito sin acertar y hace
+  elegible un padre inmediato cuyo hijo falló si el padre no se repasó después (sin tocar FSRS ni ordenar por impacto). El bloqueo y la
+  propagación son funciones puras (`planning.blocked_new`, `planning.failure_due`) con vectores portables en `planning_v1.json` (`gate_cases`) que
+  la app reproduce igual. Decisión de implementación: un prerrequisito que no está en las preguntas publicadas no bloquea; a igualdad de instante el
+  padre cuenta como repasado.
+
 ## Grafo: plural en `entity_key`, adopción y re-verificación por lotes, preguntas que se quedaban sin verificar (2026-11-16, rama `feat/grafo-conceptos`)
 
 Ajustes tras revisar el Capítulo 3 de `ia`. Sin reprocesar todavía; las pruebas no han lanzado trabajos al backend.

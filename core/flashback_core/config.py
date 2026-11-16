@@ -109,11 +109,12 @@ class Settings(BaseSettings):
     # planificar.
     daily_review_goal: int = Field(default=20, ge=1, le=10000)
     ## @brief Elige la versión del algoritmo de selección diaria que publica el Core.
-    # @details weighted-finish-v2 desempata por el hash SHA-256 del UUID de la pregunta, de modo que
+    # @details weighted-finish-v3 es v2 más el bloqueo por prerrequisitos del grafo y la propagación del fallo al
+    # padre inmediato (GRAFO.md §8). weighted-finish-v2 desempata por el hash SHA-256 del UUID de la pregunta, de modo que
     # las nuevas se mezclan entre asignaturas. weighted-finish-v1 desempata por course_id (las
     # nuevas salen asignatura a asignatura). Cambiarla cambia la huella de parámetros: los móviles
-    # hacen un bootstrap nuevo, sin reinstalar la app.
-    selection_version: Literal["weighted-finish-v1", "weighted-finish-v2"] = "weighted-finish-v2"
+    # hacen un bootstrap nuevo, sin reinstalar la app. Un APK anterior rechaza v3: instala primero la app.
+    selection_version: Literal["weighted-finish-v1", "weighted-finish-v2", "weighted-finish-v3"] = "weighted-finish-v3"
     ## @brief Selecciona la zona IANA que delimita los días de estudio.
     # @details ZoneInfo valida el nombre; cuotas y rachas siguen sus cambios de offset, con
     # instantes persistidos en UTC.

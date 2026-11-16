@@ -51,6 +51,35 @@ class DomainTest {
             assertEquals(c.getValue("expected_question_ids").jsonArray.map { it.jsonPrimitive.content }, Planning.select(candidates, weights, c.getValue("budget").jsonPrimitive.int, c.getValue("new_budget").jsonPrimitive.long, c.getValue("absolute_slot").jsonPrimitive.content.toBigInteger(), selectionVersion = c.getValue("selection_version").jsonPrimitive.content).map { it.id })
         }
     }
+    @Test fun canonicalGateVectors() {
+        fixture("planning_v1.json").getValue("gate_cases").jsonArray.forEach { e ->
+            val c = e.jsonObject
+            val gates = c.getValue("questions").jsonArray.associate { value ->
+                val q = value.jsonObject; val id = q.getValue("id").jsonPrimitive.content
+                id to Gate(id, q.getValue("is_new").jsonPrimitive.boolean, q["last_review_unix"]?.jsonPrimitive?.longOrNull?.let { Instant.ofEpochSecond(it) },
+                    q.getValue("unlocked").jsonPrimitive.boolean, q["last_correct"]?.jsonPrimitive?.booleanOrNull, q.getValue("prerequisites").jsonArray.map { it.jsonPrimitive.content })
+            }
+            val name = c.getValue("name").jsonPrimitive.content
+            assertEquals(name, c.getValue("expected_blocked_new").jsonArray.map { it.jsonPrimitive.content }, Planning.blockedNew(gates).sorted())
+            assertEquals(name, c.getValue("expected_failure_due").jsonArray.map { it.jsonPrimitive.content }, Planning.failureDue(gates).sorted())
+        }
+    }
+    @Test fun graphFieldsAreOptionalOnTheWireAndValidated() {
+        val id = "00000000-0000-0000-0000-000000000001"; val parent = "00000000-0000-0000-0000-000000000002"
+        val base = """{"id":"$id","course_id":1,"type":"mcq","status":"active","payload":{"statement":"s","answer":"a","distractors":["b","c","d"],"explanation":"e"},"state":{"stability":0.0,"difficulty":0.0,"due":null,"state":"new","reps":0,"lapses":0,"last_review":null}"""
+        val old = decode<Question>("$base}")
+        assertTrue(old.prerequisite_question_ids.isEmpty() && old.attention == null && old.state.unlocked_at == null && old.state.last_correct == null); old.validate()
+        val full = decode<Question>(base.dropLast(1) + ""","unlocked_at":"2026-03-30T10:00:00Z","last_correct":false},"prerequisite_question_ids":["$parent"],"attention":"inferred"}""")
+        full.validate(); assertEquals(listOf(parent), full.prerequisite_question_ids); assertEquals("inferred", full.attention); assertEquals(false, full.state.last_correct)
+        listOf(full.copy(attention = "bogus"), full.copy(prerequisite_question_ids = listOf(id)), full.copy(prerequisite_question_ids = listOf(parent, parent)), full.copy(prerequisite_question_ids = listOf("no-uuid")),
+            full.copy(state = full.state.copy(unlocked_at = "no-date"))).forEach { assertThrows(ProtocolException::class.java) { it.validate() } }
+        assertEquals("Estate atento: contradice otro apunte", Planning.attentionText("conflict"))
+    }
+    @Test fun selectionVersionThreeIsAcceptedAndUnknownOnesAreRejected() {
+        val parameters = samplePages().first().parameters
+        parameters.copy(selection_version = SELECTION_V3).validate()
+        assertThrows(ProtocolException::class.java) { parameters.copy(selection_version = "weighted-finish-v4").validate() }
+    }
     @Test fun idHashMatchesCoreReference() {
         // sha256 del UUID textual, calculado con hashlib en el Core.
         assertEquals("7ac1b8d7010bb6cd3a3e84e7f90136b880bbc899e428ece49333372911ab9052", Planning.idHash("00000000-0000-0000-0000-000000000001"))

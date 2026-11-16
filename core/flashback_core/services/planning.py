@@ -102,6 +102,52 @@ def weighted_group_at(weights: dict[int, float], index: int) -> int:
     return chosen
 
 
+## @brief Datos mínimos de una pregunta publicada para decidir su bloqueo y la propagación del fallo (weighted-finish-v3).
+# @details Es la misma información que recibe la app en el feed (`prerequisite_question_ids`, `unlocked_at`, `last_correct`,
+# `last_review`), de modo que Core y móvil aplican las reglas sobre los mismos datos y el mismo algoritmo.
+@dataclass
+class Gate:
+    id: str
+    ## @brief True si es una pregunta nueva: state=new, reps=0 y sin last_review.
+    is_new: bool
+    ## @brief Último repaso canónico (o provisional) de la pregunta, o None.
+    last_review: datetime | None
+    ## @brief Primer acierto, o None. Es monótono: una vez fijado no se vuelve a bloquear.
+    unlocked_at: datetime | None
+    ## @brief Resultado de la última respuesta, o None si no hay.
+    last_correct: bool | None
+    ## @brief Ids de las preguntas activas de las que depende (ya aplanados por el Core).
+    prerequisites: list[str]
+
+
+## @brief Preguntas NUEVAS bloqueadas: alguna de sus preguntas prerrequisito aún no se ha acertado nunca (GRAFO.md §8.1).
+# @details Solo afecta a las nuevas: una pregunta ya contestada estuvo desbloqueada. Un prerrequisito que no está entre las
+# preguntas publicadas (retirada, suspendida o ausente de la réplica) no bloquea.
+# @param gates Mapa id → Gate de todas las preguntas publicadas.
+# @return Conjunto de ids bloqueados.
+def blocked_new(gates: dict[str, Gate]) -> set[str]:
+    return {g.id for g in gates.values()
+            if g.is_new and any(p in gates and gates[p].unlocked_at is None for p in g.prerequisites)}
+
+
+## @brief Padres inmediatos que se consideran vencidos porque su hijo falló después de repasarlos (GRAFO.md §8.4).
+# @details Un hijo cuya última respuesta fue incorrecta marca como vencido a cada uno de sus prerrequisitos (solo el inmediato,
+# nunca abuelos) mientras el padre no se haya repasado después: `padre.last_review` ausente o anterior a `hijo.last_review`.
+# Un padre nuevo no cuenta (no se ha estrenado) y FSRS no cambia: solo se vuelve elegible aunque su `due` sea futuro.
+# @param gates Mapa id → Gate de todas las preguntas publicadas.
+# @return Conjunto de ids de padres vencidos por propagación.
+def failure_due(gates: dict[str, Gate]) -> set[str]:
+    due = set()
+    for child in gates.values():
+        if child.last_correct is not False or child.last_review is None:
+            continue
+        for parent_id in child.prerequisites:
+            parent = gates.get(parent_id)
+            if parent is not None and not parent.is_new and (parent.last_review is None or child.last_review > parent.last_review):
+                due.add(parent_id)
+    return due
+
+
 ## @brief Agrupa una pregunta elegible con su asignatura, estado y prioridad de recuerdo.
 # @details build_daily_plan crea estas candidatas y select_candidates las ordena.
 # @note Conserva referencias ORM de la sesión de origen sin validar ni copiar las entidades.
@@ -240,18 +286,27 @@ def build_daily_plan(session: Session, settings, scheduler, *, now=None, limit=1
                 (manual or groups[c.review_group_id].enabled)}
     # Quitamos tzinfo en naive_now para comparar con las fechas UTC persistidas.
     naive_now = now.replace(tzinfo=None)
-    # Reunimos las preguntas cuyo curso, contenido, estado y vencimiento permiten seleccionarlas.
-    candidates = []
+    # Reunimos las preguntas publicables (contenido y estado válidos) de todas las asignaturas: el bloqueo y la propagación
+    # del fallo (v3) dependen de preguntas que pueden ser de otra asignatura o de un grupo deshabilitado.
+    published = []
     for question, state in session.execute(select(Question, QuestionState).join(
         QuestionState, QuestionState.question_id == Question.id).where(Question.status == "active", Question.type == "mcq")):
-        if question.course_id not in eligible or not is_valid_mcq(question.payload, settings):
+        if is_valid_mcq(question.payload, settings) and review_state_is_valid(state):
+            published.append((question, state, state.state == "new" and state.reps == 0 and state.last_review is None))
+    blocked, propagated = set(), set()
+    if settings.selection_version == "weighted-finish-v3":
+        gates = {q.id: Gate(q.id, new, s.last_review, s.unlocked_at, s.last_correct, list(q.prerequisites or []))
+                 for q, s, new in published}
+        blocked, propagated = blocked_new(gates), failure_due(gates)
+    # Filtramos por curso, bloqueo y vencimiento las que pueden seleccionarse.
+    candidates = []
+    for question, state, is_new in published:
+        if question.course_id not in eligible or question.id in blocked:
             continue
-        if not review_state_is_valid(state):
+        # Un padre vencido por propagación del fallo es elegible aunque su due sea futuro; una nueva con due futuro no.
+        if state.due is not None and state.due > naive_now and (is_new or question.id not in propagated):
             continue
-        if state.due is not None and state.due > naive_now:
-            continue
-        is_new = state.state == "new" and state.reps == 0 and state.last_review is None
-        if not is_new and (state.due is None or state.due > naive_now):
+        if not is_new and state.due is None:
             continue
         # Calculamos elapsed desde last_review en días de 86400 segundos, con mínimo cero.
         elapsed = max(0.0, (naive_now - state.last_review).total_seconds() / 86400) if state.last_review else 0.0

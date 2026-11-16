@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..models import QuestionState, ReviewLog, RATING_VALUES, utcnow
 from ..scheduler.base import CardState, Scheduler
-from .replay import replay_question
+from .replay import apply_progress
 
 
 ## @brief Traduce acierto y tiempo de respuesta al rating que se guardará en el log.
@@ -128,9 +128,7 @@ def apply_reviews(
         outcomes.append(ReviewOutcome(review_id, "applied"))
     for question_id in sorted(affected):
         # Reconstruimos una vez cada pregunta afectada con todos sus logs ya insertados.
-        state_row = session.get(QuestionState, question_id)
-        for key, value in vars(replay_question(session, question_id, scheduler)).items():
-            setattr(state_row, key, value)
+        apply_progress(session, session.get(QuestionState, question_id), scheduler)
     session.commit()
     from .backup import append_reviews
     append_reviews(settings, accepted)

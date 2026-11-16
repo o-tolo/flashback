@@ -934,6 +934,406 @@
       "expected_group_quotas": {
         "1": 6
       }
+    },
+    {
+      "groups": [
+        {
+          "id": 2,
+          "weight": 3
+        },
+        {
+          "id": 7,
+          "weight": 1
+        }
+      ],
+      "courses": [
+        {
+          "id": 11,
+          "review_group_id": 2
+        },
+        {
+          "id": 12,
+          "review_group_id": 2
+        },
+        {
+          "id": 21,
+          "review_group_id": 7
+        }
+      ],
+      "candidates": [
+        {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.1,
+          "due_unix": 100
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.1,
+          "due_unix": 90
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000003",
+          "course_id": 12,
+          "is_new": false,
+          "retrievability": 0.9,
+          "due_unix": 50
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000004",
+          "course_id": 21,
+          "is_new": false,
+          "retrievability": 0.3,
+          "due_unix": 200
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000005",
+          "course_id": 11,
+          "is_new": true,
+          "retrievability": null,
+          "due_unix": null
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000006",
+          "course_id": 12,
+          "is_new": true,
+          "retrievability": null,
+          "due_unix": null
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000007",
+          "course_id": 21,
+          "is_new": true,
+          "retrievability": null,
+          "due_unix": null
+        }
+      ],
+      "budget": 8,
+      "new_budget": 2,
+      "absolute_slot": 0,
+      "expected_question_ids": [
+        "00000000-0000-0000-0000-000000000002",
+        "00000000-0000-0000-0000-000000000003",
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000004",
+        "00000000-0000-0000-0000-000000000006",
+        "00000000-0000-0000-0000-000000000005"
+      ],
+      "expected_group_quotas": {
+        "2": 5,
+        "7": 1
+      },
+      "selection_version": "weighted-finish-v3"
+    }
+  ],
+  "gate_cases": [
+    {
+      "name": "a new question stays blocked until every prerequisite has been answered correctly once",
+      "questions": [
+        {
+          "id": "a",
+          "is_new": false,
+          "last_review_unix": 100,
+          "unlocked": true,
+          "last_correct": true,
+          "prerequisites": []
+        },
+        {
+          "id": "b",
+          "is_new": true,
+          "last_review_unix": null,
+          "unlocked": false,
+          "last_correct": null,
+          "prerequisites": [
+            "a"
+          ]
+        },
+        {
+          "id": "c",
+          "is_new": true,
+          "last_review_unix": null,
+          "unlocked": false,
+          "last_correct": null,
+          "prerequisites": [
+            "b"
+          ]
+        },
+        {
+          "id": "d",
+          "is_new": true,
+          "last_review_unix": null,
+          "unlocked": false,
+          "last_correct": null,
+          "prerequisites": [
+            "a",
+            "b"
+          ]
+        },
+        {
+          "id": "e",
+          "is_new": true,
+          "last_review_unix": null,
+          "unlocked": false,
+          "last_correct": null,
+          "prerequisites": []
+        }
+      ],
+      "expected_blocked_new": [
+        "c",
+        "d"
+      ],
+      "expected_failure_due": []
+    },
+    {
+      "name": "a prerequisite that is not among the published questions does not block",
+      "questions": [
+        {
+          "id": "x",
+          "is_new": true,
+          "last_review_unix": null,
+          "unlocked": false,
+          "last_correct": null,
+          "prerequisites": [
+            "ghost"
+          ]
+        }
+      ],
+      "expected_blocked_new": [],
+      "expected_failure_due": []
+    },
+    {
+      "name": "unlocking is monotone: forgetting the parent does not block its children again",
+      "questions": [
+        {
+          "id": "p",
+          "is_new": false,
+          "last_review_unix": 300,
+          "unlocked": true,
+          "last_correct": false,
+          "prerequisites": []
+        },
+        {
+          "id": "c",
+          "is_new": true,
+          "last_review_unix": null,
+          "unlocked": false,
+          "last_correct": null,
+          "prerequisites": [
+            "p"
+          ]
+        }
+      ],
+      "expected_blocked_new": [],
+      "expected_failure_due": []
+    },
+    {
+      "name": "a failed child makes only its immediate parent due",
+      "questions": [
+        {
+          "id": "g",
+          "is_new": false,
+          "last_review_unix": 10,
+          "unlocked": true,
+          "last_correct": true,
+          "prerequisites": []
+        },
+        {
+          "id": "p",
+          "is_new": false,
+          "last_review_unix": 100,
+          "unlocked": true,
+          "last_correct": true,
+          "prerequisites": [
+            "g"
+          ]
+        },
+        {
+          "id": "c",
+          "is_new": false,
+          "last_review_unix": 200,
+          "unlocked": true,
+          "last_correct": false,
+          "prerequisites": [
+            "p"
+          ]
+        }
+      ],
+      "expected_blocked_new": [],
+      "expected_failure_due": [
+        "p"
+      ]
+    },
+    {
+      "name": "the parent stops being due once it is reviewed after the failure (equal instants count as reviewed)",
+      "questions": [
+        {
+          "id": "p1",
+          "is_new": false,
+          "last_review_unix": 300,
+          "unlocked": true,
+          "last_correct": true,
+          "prerequisites": []
+        },
+        {
+          "id": "c1",
+          "is_new": false,
+          "last_review_unix": 200,
+          "unlocked": true,
+          "last_correct": false,
+          "prerequisites": [
+            "p1"
+          ]
+        },
+        {
+          "id": "p2",
+          "is_new": false,
+          "last_review_unix": 200,
+          "unlocked": true,
+          "last_correct": true,
+          "prerequisites": []
+        },
+        {
+          "id": "c2",
+          "is_new": false,
+          "last_review_unix": 200,
+          "unlocked": true,
+          "last_correct": false,
+          "prerequisites": [
+            "p2"
+          ]
+        },
+        {
+          "id": "p3",
+          "is_new": false,
+          "last_review_unix": 100,
+          "unlocked": true,
+          "last_correct": true,
+          "prerequisites": []
+        },
+        {
+          "id": "c3",
+          "is_new": false,
+          "last_review_unix": 200,
+          "unlocked": true,
+          "last_correct": false,
+          "prerequisites": [
+            "p3"
+          ]
+        }
+      ],
+      "expected_blocked_new": [],
+      "expected_failure_due": [
+        "p3"
+      ]
+    },
+    {
+      "name": "a parent without last_review is due when its child failed",
+      "questions": [
+        {
+          "id": "p",
+          "is_new": false,
+          "last_review_unix": null,
+          "unlocked": true,
+          "last_correct": true,
+          "prerequisites": []
+        },
+        {
+          "id": "c",
+          "is_new": false,
+          "last_review_unix": 200,
+          "unlocked": true,
+          "last_correct": false,
+          "prerequisites": [
+            "p"
+          ]
+        }
+      ],
+      "expected_blocked_new": [],
+      "expected_failure_due": [
+        "p"
+      ]
+    },
+    {
+      "name": "a correct or unknown last answer, or a new parent, does not propagate",
+      "questions": [
+        {
+          "id": "p1",
+          "is_new": false,
+          "last_review_unix": 100,
+          "unlocked": true,
+          "last_correct": true,
+          "prerequisites": []
+        },
+        {
+          "id": "c1",
+          "is_new": false,
+          "last_review_unix": 200,
+          "unlocked": true,
+          "last_correct": true,
+          "prerequisites": [
+            "p1"
+          ]
+        },
+        {
+          "id": "p2",
+          "is_new": true,
+          "last_review_unix": null,
+          "unlocked": false,
+          "last_correct": null,
+          "prerequisites": []
+        },
+        {
+          "id": "c2",
+          "is_new": false,
+          "last_review_unix": 200,
+          "unlocked": true,
+          "last_correct": false,
+          "prerequisites": [
+            "p2"
+          ]
+        }
+      ],
+      "expected_blocked_new": [],
+      "expected_failure_due": []
+    },
+    {
+      "name": "with several parents each one is judged on its own last review",
+      "questions": [
+        {
+          "id": "p1",
+          "is_new": false,
+          "last_review_unix": 300,
+          "unlocked": true,
+          "last_correct": true,
+          "prerequisites": []
+        },
+        {
+          "id": "p2",
+          "is_new": false,
+          "last_review_unix": 100,
+          "unlocked": true,
+          "last_correct": true,
+          "prerequisites": []
+        },
+        {
+          "id": "c",
+          "is_new": false,
+          "last_review_unix": 200,
+          "unlocked": true,
+          "last_correct": false,
+          "prerequisites": [
+            "p1",
+            "p2"
+          ]
+        }
+      ],
+      "expected_blocked_new": [],
+      "expected_failure_due": [
+        "p2"
+      ]
     }
   ]
 }

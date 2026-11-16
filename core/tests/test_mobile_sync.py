@@ -21,11 +21,11 @@ from tests.conftest import TOKENS, headers, make_course
 from tests.helpers import PAYLOAD, question_for, setup_document, upload
 
 
-STATE_KEYS = {"stability", "difficulty", "due", "state", "reps", "lapses", "last_review"}
+STATE_KEYS = {"stability", "difficulty", "due", "state", "reps", "lapses", "last_review", "unlocked_at", "last_correct"}
 PUBLIC_KEYS = {
     "course": {"id", "slug", "name", "description", "review_group_id", "tags", "created_at", "updated_at"},
     "review_group": {"id", "name", "weight", "enabled", "created_at", "updated_at"},
-    "question": {"id", "course_id", "type", "payload", "status", "state"},
+    "question": {"id", "course_id", "type", "payload", "status", "state", "prerequisite_question_ids", "attention"},
 }
 PARAMETER_KEYS = {
     "scheduler_version", "weights", "desired_retention", "user_timezone",
@@ -86,7 +86,8 @@ def canonical(session, settings):
             "id": question.id, "course_id": question.course_id, "type": "mcq", "status": "active",
             "payload": {**{key: deepcopy(question.payload.get(key, "")) for key in PAYLOAD},
                         "payload_version": question.payload.get("payload_version", 1)},
-            "state": {key: stamp(getattr(state, key)) if key in {"due", "last_review"}
+            "prerequisite_question_ids": list(question.prerequisites or []), "attention": question.attention,
+            "state": {key: stamp(getattr(state, key)) if key in {"due", "last_review", "unlocked_at"}
                       else getattr(state, key) for key in STATE_KEYS},
         }
     return result
@@ -380,6 +381,8 @@ def test_offline_outbox_duplicates_reconcile_to_chronological_fsrs(client, sessi
                 for key, value in asdict(expected).items()}
     for name in ("stability", "difficulty"):
         expected[name] = pytest.approx(expected[name], rel=1e-12, abs=1e-14)
+    # G7: el primer acierto por fecha de respuesta (no de llegada) desbloquea; la última respuesta fue correcta.
+    expected.update(unlocked_at=stamp(origin), last_correct=True)
     assert replica.data[("question", question.id)]["state"] == expected
     assert replica.data[("question", untouched.id)]["state"] == initial_state
     assert len(session.scalars(select(ReviewLog)).all()) == 3

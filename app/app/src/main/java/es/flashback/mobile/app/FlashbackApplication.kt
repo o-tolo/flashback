@@ -8,6 +8,7 @@ import androidx.room.Room
 import es.flashback.mobile.data.local.FlashbackDatabase
 import es.flashback.mobile.data.local.MIGRATION_1_2
 import es.flashback.mobile.data.local.MIGRATION_2_3
+import es.flashback.mobile.data.local.MIGRATION_3_4
 import es.flashback.mobile.data.repository.Repository
 import es.flashback.mobile.security.*
 import es.flashback.mobile.sync.*
@@ -17,7 +18,7 @@ class FlashbackApplication : Application(), DefaultLifecycleObserver {
     lateinit var sync: SyncCoordinator; private set
     override fun onCreate() {
         super<Application>.onCreate()
-        val db = Room.databaseBuilder(this, FlashbackDatabase::class.java, "flashback.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
+        val db = Room.databaseBuilder(this, FlashbackDatabase::class.java, "flashback.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
         repository = Repository(db, Preferences(this), TokenVault(this))
         sync = SyncCoordinator(repository)
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)

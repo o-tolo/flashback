@@ -434,6 +434,12 @@ class Question(TimestampMixin, Base):
     replaces_id: Mapped[str | None] = mapped_column(ForeignKey("questions.id", ondelete="SET NULL"), nullable=True)
     ## @brief Nodo conceptual del que deriva esta pregunta; nulo en las preguntas anteriores al grafo.
     node_id: Mapped[str | None] = mapped_column(ForeignKey("nodes.id", ondelete="SET NULL"), nullable=True, index=True)
+    ## @brief Ids de las preguntas activas de las que depende esta (prerrequisitos efectivos, aplanados por transparencia).
+    # @details Los calcula `services/prerequisites.py` al cambiar el grafo; `None` equivale a lista vacía. Es lo único del
+    # grafo que conoce la app: ver GRAFO.md §8.2.
+    prerequisites: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    ## @brief Etiqueta «estate atento» derivada de su nodo: `inferred`, `external` o `conflict` (None si no hay).
+    attention: Mapped[str | None] = mapped_column(String, nullable=True)
     ## @brief Marcas del usuario rechazadas por el revisor; una segunda marca tras un rechazo retira la pregunta.
     flag_rejections: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 

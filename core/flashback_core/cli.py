@@ -24,7 +24,7 @@ from .models import DocumentChunk, EmbeddingState, Node, Question, QuestionState
 from .scheduler.fsrs import FSRSScheduler
 from .security import ROLES, load_devices, mask_token
 from .services.backup import backup_db, backup_status, dump_questions
-from .services.replay import replay_question
+from .services.replay import apply_progress
 
 
 def alembic_config(settings):
@@ -102,8 +102,7 @@ def restore(settings, source, reviews=None, force=False):
                     state = session.get(QuestionState, question_id)
                     if state is None:
                         raise ValueError(f"No existe el estado de {question_id}")
-                    for key, value in vars(replay_question(session, question_id, FSRSScheduler())).items():
-                        setattr(state, key, value)
+                    apply_progress(session, state, FSRSScheduler())
                 session.commit()
         engine.dispose()
         engine = None
@@ -153,6 +152,10 @@ def graph_command(settings, args):
                        "verify_jobs": flush_waiting_questions(session, settings)})
                 from .services.links import maybe_consolidate
                 print(maybe_consolidate(session, settings))
+                session.commit()
+            elif args.graph_action == "refresh":
+                from .services.prerequisites import refresh
+                print({"updated_questions": refresh(session)})
                 session.commit()
             elif args.graph_action == "stats":
                 print(json.dumps(graph.graph_stats(session), ensure_ascii=False, indent=2, default=str))
@@ -251,7 +254,7 @@ def main(argv=None):
     extract.add_argument("--heading", help="solo los chunks cuyo encabezado contiene este texto (p. ej. «Capítulo 3»)")
     extract.add_argument("--force", action="store_true")
     extract.add_argument("--data-dir", type=Path)
-    for name in ("advance", "stats"):
+    for name in ("advance", "stats", "refresh"):
         graph_sub.add_parser(name).add_argument("--data-dir", type=Path)
     reset = graph_sub.add_parser("reset-questions")
     reset.add_argument("--yes", action="store_true")

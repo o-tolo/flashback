@@ -4,6 +4,7 @@ import es.flashback.mobile.domain.DEFAULT_FAST_MS
 import es.flashback.mobile.domain.DEFAULT_SLOW_MS
 import es.flashback.mobile.domain.SELECTION_V1
 import es.flashback.mobile.domain.SELECTION_V2
+import es.flashback.mobile.domain.SELECTION_V3
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.time.*
@@ -34,19 +35,26 @@ fun day(value: String) { requireProtocol(Regex("\\d{4}-\\d{2}-\\d{2}").matches(v
     fun validate() { identity(id); requireProtocol(weight.isFinite() && weight > 0); instant(created_at); instant(updated_at) }
 }
 @Serializable data class QuestionText(val statement: String, val answer: String, val distractors: List<String>, val explanation: String)
-@Serializable data class QuestionState(val stability: Double, val difficulty: Double, val due: String?, val state: String, val reps: Long, val lapses: Long, val last_review: String?) {
+/** `unlocked_at` (primer acierto, monótono) y `last_correct` (última respuesta) alimentan el bloqueo y la propagación del fallo (selección v3). */
+@Serializable data class QuestionState(val stability: Double, val difficulty: Double, val due: String?, val state: String, val reps: Long, val lapses: Long, val last_review: String?, val unlocked_at: String? = null, val last_correct: Boolean? = null) {
     fun validate() {
         requireProtocol(stability.isFinite() && stability >= 0 && difficulty.isFinite() && difficulty in 0.0..10.0)
         requireProtocol(state in listOf("new", "learning", "review", "relearning")); count(reps); count(lapses); requireProtocol(lapses <= reps)
-        due?.let(::instant); last_review?.let(::instant)
+        due?.let(::instant); last_review?.let(::instant); unlocked_at?.let(::instant)
     }
 }
-@Serializable data class Question(val id: String, val course_id: Long, val type: String, val status: String, val payload: QuestionText, val state: QuestionState) {
-    fun validate() { uuid(id); identity(course_id); requireProtocol(type == "mcq" && status == "active"); state.validate() }
+/** La app no conoce el grafo: solo los prerrequisitos ya aplanados de cada pregunta y su etiqueta de atención (`inferred`, `external`, `conflict`). */
+@Serializable data class Question(val id: String, val course_id: Long, val type: String, val status: String, val payload: QuestionText, val state: QuestionState, val prerequisite_question_ids: List<String> = emptyList(), val attention: String? = null) {
+    fun validate() {
+        uuid(id); identity(course_id); requireProtocol(type == "mcq" && status == "active"); state.validate()
+        prerequisite_question_ids.forEach(::uuid); requireProtocol(prerequisite_question_ids.toSet().size == prerequisite_question_ids.size && id !in prerequisite_question_ids)
+        requireProtocol(attention == null || attention in ATTENTION)
+    }
 }
+val ATTENTION = listOf("inferred", "external", "conflict")
 @Serializable data class Parameters(val scheduler_version: String, val weights: List<Double>, val desired_retention: Double, val user_timezone: String, val new_questions_per_day: Long, val daily_question_budget: Long, val daily_review_goal: Long, val distractors_shown: Int, val selection_version: String, val offline_rescheduling: Boolean, val fsrs_fast_ms: Long = DEFAULT_FAST_MS, val fsrs_slow_ms: Long = DEFAULT_SLOW_MS) {
     fun validate() {
-        requireProtocol(scheduler_version.isNotEmpty() && selection_version in listOf(SELECTION_V1, SELECTION_V2))
+        requireProtocol(scheduler_version.isNotEmpty() && selection_version in listOf(SELECTION_V1, SELECTION_V2, SELECTION_V3))
         requireProtocol(weights.size == 19 && weights.all { it.isFinite() } && desired_retention.isFinite() && desired_retention in 0.0..1.0)
         requireProtocol(runCatching { ZoneId.of(user_timezone) }.isSuccess); count(new_questions_per_day); count(daily_question_budget); count(daily_review_goal); requireProtocol(distractors_shown in 1..100)
     }

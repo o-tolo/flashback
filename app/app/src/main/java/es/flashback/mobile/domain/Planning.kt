@@ -13,7 +13,40 @@ import kotlin.random.Random
 data class Candidate(val id: String, val courseId: Long, val groupId: Long, val isNew: Boolean, val retrievability: Double?, val due: String?, val item: SessionItem? = null)
 const val SELECTION_V1 = "weighted-finish-v1"
 const val SELECTION_V2 = "weighted-finish-v2"
+/** v2 más el bloqueo por prerrequisitos y la propagación del fallo al padre inmediato (GRAFO.md §8). */
+const val SELECTION_V3 = "weighted-finish-v3"
+/** Datos mínimos de una pregunta publicada para decidir su bloqueo y la propagación del fallo; los mismos que usa el Core. */
+data class Gate(val id: String, val isNew: Boolean, val lastReview: Instant?, val unlocked: Boolean, val lastCorrect: Boolean?, val prerequisites: List<String>)
 object Planning {
+    /**
+     * Preguntas NUEVAS bloqueadas: algún prerrequisito aún no se ha acertado nunca. Solo afecta a las nuevas (una contestada estuvo desbloqueada)
+     * y un prerrequisito ausente del catálogo no bloquea. Reproduce `planning.blocked_new` del Core.
+     */
+    fun blockedNew(gates: Map<String, Gate>): Set<String> =
+        gates.values.filter { it.isNew && it.prerequisites.any { p -> gates[p]?.unlocked == false } }.map { it.id }.toSet()
+    /**
+     * Padres inmediatos vencidos porque su hijo falló después de repasarlos: la última respuesta del hijo fue incorrecta y el padre
+     * (no nuevo) no se repasó después; a igualdad de instante cuenta como repasado. Reproduce `planning.failure_due` del Core.
+     */
+    fun failureDue(gates: Map<String, Gate>): Set<String> {
+        val due = mutableSetOf<String>()
+        for (child in gates.values) {
+            val answered = child.lastReview ?: continue
+            if (child.lastCorrect != false) continue
+            for (id in child.prerequisites) {
+                val parent = gates[id] ?: continue
+                if (!parent.isNew && (parent.lastReview == null || answered.isAfter(parent.lastReview))) due += id
+            }
+        }
+        return due
+    }
+    /** Texto de la etiqueta «estate atento» según el origen del conocimiento de la pregunta. */
+    fun attentionText(code: String): String = when (code) {
+        "inferred" -> "Estate atento: deducido, no figura en tus apuntes"
+        "external" -> "Estate atento: conocimiento general, no está en tus apuntes"
+        "conflict" -> "Estate atento: contradice otro apunte"
+        else -> "Estate atento"
+    }
     /** SHA-256 hexadecimal del UUID textual (UTF-8): desempate v2 que mezcla asignaturas sin usar course_id. */
     fun idHash(id: String): String = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     fun weightedGroupAt(weights: Map<Long, Double>, index: BigInteger): Long {
