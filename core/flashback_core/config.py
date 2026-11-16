@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     link_excerpt_chars: int = Field(default=400, ge=100, le=2000)
     ## @brief Permite que la adopción de stubs use conocimiento general del LLM como último recurso.
     graph_external_parents: bool = True
+    ## @brief Stubs máximos por trabajo adopt_stub (un trabajo por documento y lote); su verificación va agrupada igual.
+    # @note Cada llamada al backend gasta ~12,7k tokens de entrada aunque el payload sea pequeño: agrupar es lo que más ahorra.
+    graph_adopt_batch: int = Field(default=6, ge=1, le=20)
     ## @brief Fija los minutos de reserva añadidos a la hora UTC por claim y heartbeat.
     # @details La caducidad permite recuperar el trabajo; no basta por sí sola para rechazar un
     # resultado válido.
@@ -225,6 +228,9 @@ class Settings(BaseSettings):
     question_max_active_per_chunk: int = Field(default=8, ge=1)
     ## @brief Intentos automáticos de fix_question antes de retirar una pregunta rechazada por el revisor.
     verify_fix_rounds: int = Field(default=1, ge=0, le=5)
+    ## @brief Preguntas máximas por trabajo fix_question cuando vienen de una verificación (de una marca del usuario va 1).
+    # @note Cada llamada gasta ~12,7k tokens de entrada aunque el payload sea pequeño: corregir en lote es lo que más ahorra.
+    verify_fix_batch: int = Field(default=6, ge=1, le=20)
     ## @brief Marcas pendientes necesarias para crear verify_flagged (H7).
     flag_batch_size: int = Field(default=5, ge=1)
 

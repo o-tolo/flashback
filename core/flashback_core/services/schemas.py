@@ -48,10 +48,13 @@ def verify_flagged_schema(payload, settings):
 
 
 def fix_question_schema(payload, settings):
-    return {"type": "object", "additionalProperties": False, "required": ["result", "question", "journal_entry"],
-            "properties": {"result": {"enum": ["fixed", "unfixable"]},
-                           "question": {"anyOf": [question_schema(settings), {"type": "null"}]},
-                           "journal_entry": _journal_entry()}}
+    ids = [q["id"] for q in payload.get("questions", [])]
+    item = {"type": "object", "additionalProperties": False, "required": ["id", "result", "question"],
+            "properties": {"id": {"enum": ids} if ids else {"type": "string", "minLength": 1},
+                           "result": {"enum": ["fixed", "unfixable"]},
+                           "question": {"anyOf": [question_schema(settings), {"type": "null"}]}}}
+    return {"type": "object", "additionalProperties": False, "required": ["items", "journal_entry"],
+            "properties": {"items": {"type": "array", "items": item}, "journal_entry": _journal_entry()}}
 
 
 def improve_explanation_schema(payload, settings):
@@ -128,11 +131,13 @@ def verify_nodes_schema(payload, settings):
 
 
 def adopt_stub_schema(payload, settings):
-    return _object({"result": {"enum": ["text", "inferred", "external", "none"]},
+    ids = [item["stub"]["id"] for item in payload.get("stubs", [])]
+    item = _object({"id": {"enum": ids} if ids else {"type": "string", "minLength": 1},
+                    "result": {"enum": ["text", "inferred", "external", "none"]},
                     "claim": {"type": ["string", "null"], "maxLength": 800},
                     "semantic_type": {"enum": [*NODE_TYPES, None]},
-                    "quote": {"type": ["string", "null"], "maxLength": 600},
-                    "journal_entry": _journal_entry()})
+                    "quote": {"type": ["string", "null"], "maxLength": 600}})
+    return _object({"items": {"type": "array", "items": item}, "journal_entry": _journal_entry()})
 
 
 def node_question_schema(payload, settings):

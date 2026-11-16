@@ -4,6 +4,48 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Grafo: plural en `entity_key`, adopción y re-verificación por lotes, preguntas que se quedaban sin verificar (2026-11-16, rama `feat/grafo-conceptos`)
+
+Ajustes tras revisar el Capítulo 3 de `ia`. Sin reprocesar todavía; las pruebas no han lanzado trabajos al backend.
+
+- **Singular/plural en `entity_key`** (determinista, sin tokens): «Sistema experto» = «Sistemas expertos», «Red neuronal» = «Redes neuronales»,
+  «Índice» = «Índices», «Animal» = «Animais». Quita la «-s» y la «-e» final de cada palabra de 4 letras o más (también al singular, por eso
+  «agente»/«agentes» coinciden), con excepciones para «-sis», «-us», días de la semana y las «-ces» de singular en «-z» (matriz). Las siglas y los
+  símbolos (`DES`, `A*`, `C++`) no cambian. Afecta a toda resolución de nombres (sujetos, `requires`, stubs, alias, sección de adopción y nodos con
+  el mismo nombre, que van siempre al juez). Es una clave en memoria: no hay migración. Límite conocido: «interfaces» no coincide con «interfaz».
+  No se toca `NODE_JUDGE_THRESHOLD` ni se evitan los falsos prerrequisitos entre conceptos hermanos (decisión: se toleran).
+- **Corrección de un fallo previo**: `same_name` del borrador compartía la lista con el índice de nombres y acababa conteniendo al propio
+  nodo, que se juzgaba contra sí mismo cuando ya existía otro con su mismo nombre. Ahora se copia y `find_neighbors` excluye al propio nodo.
+- **Un nodo ya no es sujeto de sí mismo** (hallado en la repetición del Capítulo 3): «Razonamiento hacia atrás» listó su propio nombre como
+  `subject`; `EntityIndex.find(..., exclude=propio)` no lo encontraba y se creaba un stub homónimo, adoptado después como padre `inferred`
+  con una arista hacia el propio nodo. Ahora el extractor descarta los sujetos con la misma `entity_key` que el nodo. Sin reprocesar todavía.
+- **Adopción por lotes** (`GRAPH_ADOPT_BATCH`, 6): un `adopt_stub` por documento y lote con `stubs[]` y salida `items[]` (`nodes.adopt@3`);
+  antes uno por stub. La verificación de los padres adoptados va agrupada: los `inferred`/`external` en un único `verify_nodes` sin fragmento
+  (su evidencia son los claims de sus hijos) y los `text` por su sección. Los trabajos `adopt_stub` con el formato antiguo ya no se aceptan.
+- **Re-verificación agrupada tras corregir**: las correcciones (`fix_question`) siguen siendo un trabajo por pregunta, pero la última de las
+  hermanas de una verificación encola un solo `verify_questions` con todas las corregidas. Antes cada corrección tenía su propia
+  verificación: en el Capítulo 3, 41 trabajos `verify_questions` para 10 fragmentos (el 31 % de los tokens de entrada).
+- **Corrección en lote** (`VERIFY_FIX_BATCH`, 6): las preguntas rechazadas por una misma verificación se corrigen en un solo `fix_question`
+  (`questions[]` → `items[]`, `qg.fix@3`), cada una con su categoría y con la observación del verificador (`verifier_note`, su `journal_entry`:
+  el verificador no da motivo por pregunta, solo categoría, así que la nota es la del lote entero). Las marcas del usuario (`origin: flag`) van
+  en lotes de 1 con la misma forma. Un `fix_question` en formato antiguo ya no se acepta. `VERIFY_FIX_ROUNDS` sigue en 1 y RV-5 sigue exigiendo el porqué.
+- **Explicaciones de comparativas y propiedades sin causa en el apunte**: `qg.node@4` (QN-6) y `qg.fix@3` indican usar conocimiento general
+  del dominio, como ya permite QG-8, para explicar el mecanismo o la razón técnica, sin cambiar la respuesta ni contradecir el claim. En el
+  Capítulo 3, 6 de las 10 preguntas retiradas lo fueron por `bad_explanation` (la explicación reformulaba la respuesta o su inversión) y
+  las otras 4 por distractores poco plausibles o ambiguos.
+- **`qv.verify@3`** (alineación con QG-8): RV-5 sigue exigiendo el porqué, pero la explicación puede apoyarse en conocimiento general correcto del
+  dominio para explicar el mecanismo o la razón técnica, siempre que no contradiga el fragmento ni cambie la respuesta; que esa causa no figure en
+  el fragmento ya no es motivo de rechazo (RV-1 y RV-2 se siguen juzgando solo con el fragmento). Motivo: en la repetición del Capítulo 3, «Certeza de
+  las soluciones» se retiró con dos `bad_explanation` cuyo motivo era que la causa «no figura en el fragmento», justo lo que `qg.node@4` y `qg.fix@3`
+  piden. Con `qv.verify@2`, 4 de las 5 comparativas de programación convencional frente a sistemas expertos habían pasado.
+- **Preguntas atascadas en `pending_verification`** (no era un `fix_question` fallido: la pregunta nunca llegó a tener trabajo de
+  verificación). Causa: el último `node_question` de un fragmento no llamaba a `flush_question_verification` si activaba todas sus preguntas
+  (padre adoptivo), y las que habían dejado esperando los trabajos anteriores quedaban sin verificar. Ahora todo `node_question` hace el
+  flush, y el flush no incluye preguntas que ya viajan en una verificación o están en corrección. Red de seguridad
+  (`verification.flush_waiting_questions`): se ejecuta en `graph advance` y cuando un `node_question` o `fix_question` falla del todo o
+  termina en conflicto; una corrección fallida retira su pregunta (como `unfixable`). Un trabajo que caduca por `max intentos agotados` en
+  `claim` no pasa por ahí: lo recoge `graph advance`.
+
 ## Grafo de conocimiento G2–G6: nodos, juez, verificación, stubs y pregunta por nodo (2026-11-13, rama `feat/grafo-conceptos`)
 
 Plan completo en `GRAFO.md` (fuera del repositorio). Implementado el núcleo de generación; **no** hay todavía bloqueo

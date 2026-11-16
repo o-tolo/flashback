@@ -39,6 +39,15 @@ def extraction(*nodes):
     return {"nodes": list(nodes), "skipped_reason": None, "journal_entry": "Extraído."}
 
 
+def adoption(stub_id, result, claim=None, quote=None, semantic_type="definition"):
+    return {"id": stub_id, "result": result, "claim": claim, "semantic_type": None if result == "none" else semantic_type,
+            "quote": quote}
+
+
+def adopted(*items):
+    return {"items": list(items), "journal_entry": "Adoptado."}
+
+
 def verdicts(*pairs):
     return {"items": [{"id": i, "c": c, "v": v} for i, v, c in pairs], "journal_entry": "Verificado."}
 
@@ -224,22 +233,19 @@ def test_adoption_text_inferred_and_external(client, session, settings, doc):
     send(client, jobs_of(session, "verify_nodes")[-1].id, verdicts((child, "ok", None)))
     session.expire_all()
     adopt = jobs_of(session, "adopt_stub")
-    assert len(adopt) == 1 and adopt[0].payload["children"][0]["name"] == "Complejidad de BFS"
+    assert len(adopt) == 1 and adopt[0].payload["stubs"][0]["children"][0]["name"] == "Complejidad de BFS"
     assert adopt[0].payload["allow_external"] is True
-    errors = validate_output(adopt[0], {"result": "external", "claim": "x", "semantic_type": "definition", "quote": None,
-                                         "journal_entry": "e"}, settings)
-    assert not errors
+    stub_id = adopt[0].payload["stubs"][0]["stub"]["id"]
+    assert not validate_output(adopt[0], adopted(adoption(stub_id, "external", "x")), settings)
     settings_off = settings.model_copy(update={"graph_external_parents": False})
     adopt[0].payload = {**adopt[0].payload, "allow_external": False}
-    assert any("external" in e for e in validate_output(adopt[0], {"result": "external", "claim": "x", "semantic_type": "definition",
-                                                                    "quote": None, "journal_entry": "e"}, settings_off))
+    assert any("external" in e for e in validate_output(adopt[0], adopted(adoption(stub_id, "external", "x")), settings_off))
     adopt[0].payload = {**adopt[0].payload, "allow_external": True}
     session.commit()
-    result = send(client, adopt[0].id, {"result": "inferred", "claim": "BFS es un recorrido de grafos cuya complejidad es O(V + E).",
-                                         "semantic_type": "definition", "quote": None, "journal_entry": "Adoptado."})
-    assert result["result"] == "inferred"
+    result = send(client, adopt[0].id, adopted(adoption(stub_id, "inferred", "BFS es un recorrido de grafos cuya complejidad es O(V + E).")))
+    assert result["results"] == {stub_id: "inferred"}
     session.expire_all()
-    stub = session.get(Node, adopt[0].payload["stub"]["id"])
+    stub = session.get(Node, stub_id)
     assert stub.status == "stub" and stub.draft["adoption"] == "verifying"
     verify = jobs_of(session, "verify_nodes")[-1]
     assert verify.payload["nodes"][0]["provenance"] == "inferred"
@@ -264,10 +270,11 @@ def test_adoption_text_requires_literal_quote_from_section(client, session, sett
                   subjects=["BFS"], semantic_type="property"))
     send(client, jobs_of(session, "verify_nodes")[-1].id, verdicts((out["created"][0], "ok", None)))
     adopt = jobs_of(session, "adopt_stub")[0]
-    assert adopt.payload["section"] and adopt.payload["section"]["heading_path"].endswith("BFS")
-    result = send(client, adopt.id, {"result": "text", "claim": "BFS recorre por niveles.", "semantic_type": "definition",
-                                      "quote": "Frase que no existe en la sección.", "journal_entry": "Adoptado."})
-    assert result["result"] == "none"  # una cita inventada no se acepta
+    (entry,) = adopt.payload["stubs"]
+    assert entry["section"] and entry["section"]["heading_path"].endswith("BFS")
+    result = send(client, adopt.id, adopted(adoption(entry["stub"]["id"], "text", "BFS recorre por niveles.",
+                                                      "Frase que no existe en la sección.")))
+    assert result["results"] == {entry["stub"]["id"]: "none"}  # una cita inventada no se acepta
 
 
 def test_unique_question_per_node(session, settings, doc):
@@ -456,7 +463,7 @@ def test_link_parents_new_parent_becomes_stub_with_its_defining_chunk(client, se
     assert stub.name == "Recorrido en anchura" and stub.draft["section_chunk_id"] == bfs_chunk.id
     assert session.get(NodeEdge, (stub.id, node.id, "requires")) is not None
     (adopt,) = jobs_of(session, "adopt_stub")  # la adopción parte del chunk que eligió link_parents
-    assert adopt.payload["section"]["chunk_id"] == bfs_chunk.id
+    assert adopt.payload["stubs"][0]["section"]["chunk_id"] == bfs_chunk.id
 
 
 def test_link_parents_root_and_validation(client, session, settings, doc):
@@ -519,3 +526,191 @@ def test_hybrid_retrieval_without_vectors_ranks_by_text_and_heading(session, doc
     assert bfs in top
     nodes = [Node(name="DFS", claim="Explora en profundidad con una pila."), Node(name="BFS", claim="Recorre por niveles con una cola.")]
     assert retrieval.rank_nodes(session, nodes, "niveles cola", None, 1)[0].name == "BFS"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Singular/plural en la clave de entidad
+# ---------------------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("a,b", [
+    ("Sistema experto", "Sistemas expertos"), ("Red neuronal", "Redes neuronales"), ("Agente", "Agentes"),
+    ("Índice", "Índices"), ("Matriz de confusión", "Matrices de confusión"), ("Árbol de decisión", "Árboles de decisión"),
+    ("Regla de producción", "Reglas de producción"), ("Propiedad", "Propiedades"), ("Ley", "Leyes"), ("Animal", "Animais"),
+    ("Base de conocimiento", "Bases de conocimiento"), ("Análisis", "análisis"), ("El perceptrón", "perceptron"),
+])
+def test_entity_key_ignores_singular_plural(a, b):
+    assert graph.entity_key(a) == graph.entity_key(b)
+
+
+@pytest.mark.parametrize("a,b", [
+    ("DES", "RSA"), ("DES", "Data Encryption Standard"), ("A*", "A"), ("Agente", "Agencia"), ("Modus ponens", "Modus tollens"),
+    ("Razonamiento hacia delante", "Razonamiento hacia atrás"),
+])
+def test_entity_key_keeps_different_names_apart(a, b):
+    assert graph.entity_key(a) != graph.entity_key(b)
+
+
+def test_plural_name_resolves_to_existing_node_instead_of_creating_a_stub(client, session, settings, doc):
+    bfs, dfs = chunk_with(doc, "BFS recorre"), chunk_with(doc, "DFS explora")
+    experts = active_node(session, doc, bfs, "Sistemas expertos", "Un sistema experto combina conocimiento y razonamiento.", "definition")
+    session.commit()
+    _, out = run_extraction(client, session, settings, dfs,
+                            node_item("DFS", "DFS explora en profundidad con una pila.", DFS_QUOTE, requires=["Sistema experto"]))
+    send(client, jobs_of(session, "verify_nodes")[-1].id, verdicts((out["created"][0], "ok", None)))
+    session.expire_all()
+    assert not session.scalars(select(Node).where(Node.status == "stub")).all()
+    assert session.get(NodeEdge, (experts.id, out["created"][0], "requires")) is not None
+
+
+def test_same_name_in_plural_goes_to_the_judge(client, session, settings, embedder, doc):
+    bfs, dfs = chunk_with(doc, "BFS recorre"), chunk_with(doc, "DFS explora")
+    experts = active_node(session, doc, bfs, "Sistemas expertos", "Un sistema experto combina conocimiento y razonamiento.", "definition")
+    session.commit()
+    _, out = run_extraction(client, session, settings, dfs,
+                            node_item("Sistema experto", "DFS explora en profundidad con una pila.", DFS_QUOTE))
+    session.expire_all()
+    (judge,) = jobs_of(session, "judge_nodes")  # mismo nombre salvo el plural: siempre al juez, aunque el claim difiera
+    assert [n["id"] for n in judge.payload["items"][0]["neighbors"]] == [experts.id]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Adopción por lotes
+# ---------------------------------------------------------------------------------------------------------------------
+
+def pending_stub(session, doc, chunk, name, child_name):
+    stub = Node(name=name, status="stub", provenance="text", course_id=doc.course_id, draft={"adoption": "pending"})
+    session.add(stub)
+    child = active_node(session, doc, chunk, child_name, f"{child_name} es un caso particular de {name}.")
+    session.flush()
+    session.add(NodeEdge(parent_id=stub.id, child_id=child.id, type="requires"))
+    session.flush()
+    return stub, child
+
+
+def test_stubs_of_a_document_are_adopted_in_one_job_per_batch(session, settings, doc):
+    chunk = chunk_with(doc, "BFS recorre")
+    for name, child in (("Recorrido", "BFS"), ("Estructura auxiliar", "Cola FIFO"), ("Complejidad", "O(V + E)")):
+        pending_stub(session, doc, chunk, name, child)
+    session.commit()
+    small = settings.model_copy(update={"graph_adopt_batch": 2})
+    jobs = graph.maybe_adopt(session, small)
+    session.commit()
+    assert [len(session.get(Job, j).payload["stubs"]) for j in jobs] == [2, 1]
+    assert {s.draft["adoption"] for s in session.scalars(select(Node).where(Node.status == "stub"))} == {"queued"}
+    assert graph.maybe_adopt(session, small) == []  # idempotente: ya están en cola
+
+
+def test_adoption_output_must_cover_every_stub_once(client, session, settings, doc):
+    chunk = chunk_with(doc, "BFS recorre")
+    stubs = [pending_stub(session, doc, chunk, name, child)[0] for name, child in (("Recorrido", "BFS"), ("Estructura", "Cola"))]
+    session.commit()
+    (job_id,) = graph.maybe_adopt(session, settings)
+    session.commit()
+    job = session.get(Job, job_id)
+    assert any("todos los stubs" in e for e in validate_output(job, adopted(adoption(stubs[0].id, "none")), settings))
+    assert not validate_output(job, adopted(*[adoption(s.id, "none") for s in stubs]), settings)
+
+
+def test_adopted_inferred_parents_are_verified_in_one_job_without_fragment(client, session, settings, doc):
+    chunk = chunk_with(doc, "BFS recorre")
+    stubs = [pending_stub(session, doc, chunk, name, child)[0] for name, child in (("Recorrido", "BFS"), ("Estructura", "Cola"))]
+    session.commit()
+    (job_id,) = graph.maybe_adopt(session, settings)
+    session.commit()
+    out = send(client, job_id, adopted(adoption(stubs[0].id, "inferred", "Un recorrido visita los vértices de un grafo."),
+                                       adoption(stubs[1].id, "inferred", "Una estructura auxiliar guarda vértices pendientes.")))
+    assert sorted(out["results"].values()) == ["inferred", "inferred"] and len(out["verify_jobs"]) == 1
+    verify = session.get(Job, out["verify_jobs"][0])
+    assert verify.payload["fragment"] is None and sorted(n["name"] for n in verify.payload["nodes"]) == ["Estructura", "Recorrido"]
+    send(client, verify.id, verdicts(*[(s.id, "ok", None) for s in stubs]))
+    session.expire_all()
+    assert {session.get(Node, s.id).status for s in stubs} == {"active"}
+
+
+def test_text_adoption_stays_verified_against_its_section(client, session, settings, doc):
+    chunk = chunk_with(doc, "BFS recorre")
+    stub, _ = pending_stub(session, doc, chunk, "BFS", "Complejidad de BFS")
+    session.commit()
+    (job_id,) = graph.maybe_adopt(session, settings)
+    session.commit()
+    section = session.get(Job, job_id).payload["stubs"][0]["section"]
+    assert section is not None
+    out = send(client, job_id, adopted(adoption(stub.id, "text", "BFS recorre el grafo por niveles.", BFS_QUOTE)))
+    verify = session.get(Job, out["verify_jobs"][0])
+    assert verify.payload["fragment"]["chunk_id"] == section["chunk_id"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Preguntas que nadie verifica
+# ---------------------------------------------------------------------------------------------------------------------
+
+def test_last_node_question_job_flushes_questions_left_waiting_even_if_it_activates_its_own(client, session, settings, doc):
+    chunk = chunk_with(doc, "BFS recorre")
+    _, out = run_extraction(client, session, settings, chunk, node_item("BFS", "BFS recorre un grafo por niveles con una cola.", BFS_QUOTE))
+    send(client, jobs_of(session, "verify_nodes")[-1].id, verdicts((out["created"][0], "ok", None)))
+    (first,) = jobs_of(session, "node_question")
+    parent = Node(name="Recorrido", claim="Un recorrido visita los vértices de un grafo.", semantic_type="definition",
+                  status="active", provenance="inferred", chunk_id=chunk.id, course_id=doc.course_id, draft={"stage": "done"})
+    session.add(parent)
+    session.flush()
+    (second_id,) = graph.enqueue_node_questions(session, [parent], settings)  # mismo fragmento: otro trabajo, pendiente
+    session.commit()
+    waiting = send(client, first.id, {"questions": [{**GOOD_QUESTION, "node_id": out["created"][0]}], "journal_entry": "P."})
+    assert waiting["verify_job_id"] is None and waiting["verify_jobs"] == []  # queda esperando al hermano
+    other = {**GOOD_QUESTION, "statement": "¿Qué visita un recorrido de un grafo?", "answer": "Los vértices."}
+    last = send(client, second_id, {"questions": [{**other, "node_id": parent.id}], "journal_entry": "P."})
+    assert len(last["activated"]) == 1 and last["verify_job_id"]  # su pregunta se activa sola, pero verifica la del hermano
+    verify = session.get(Job, last["verify_job_id"])
+    assert [q["id"] for q in verify.payload["questions"]] == waiting["questions"]
+
+
+def stuck_question(session, doc, chunk, name="BFS"):
+    from flashback_core.services.questions import create_reviewable_question
+    node = active_node(session, doc, chunk, name, f"{name} recorre un grafo.")
+    from tests.helpers import PAYLOAD
+    question = create_reviewable_question(session, course_id=doc.course_id, chunk_id=chunk.id, node_id=node.id,
+                                          payload={**PAYLOAD, "statement": f"¿Qué recorre {name}?"}, status="pending_verification")
+    session.commit()
+    return question
+
+
+def test_flush_waiting_questions_is_a_safety_net(session, settings, doc):
+    from flashback_core.services.verification import flush_waiting_questions
+    chunk = chunk_with(doc, "BFS recorre")
+    question = stuck_question(session, doc, chunk)
+    pending = Job(type="node_question", profile="generate", course_id=doc.course_id, chunk_id=chunk.id, payload={"node_ids": []})
+    session.add(pending)
+    session.commit()
+    assert flush_waiting_questions(session, settings) == []  # el fragmento aún genera preguntas: ese trabajo verificará
+    pending.status = "done"
+    session.commit()
+    (job_id,) = flush_waiting_questions(session, settings)
+    session.commit()
+    assert [q["id"] for q in session.get(Job, job_id).payload["questions"]] == [question.id]
+    assert flush_waiting_questions(session, settings) == []  # ya viaja en una verificación
+
+
+def test_failed_node_question_job_does_not_leave_siblings_waiting(client, session, settings, doc):
+    from flashback_core.services import jobs as job_service
+    chunk = chunk_with(doc, "BFS recorre")
+    question = stuck_question(session, doc, chunk)
+    failing = Job(type="node_question", profile="generate", course_id=doc.course_id, chunk_id=chunk.id, payload={"node_ids": []},
+                  status="claimed", claimed_by="w", attempts=settings.job_max_attempts)
+    session.add(failing)
+    session.commit()
+    job_service.fail(session, failing.id, "w", settings, error_kind="backend_error", message="sin respuesta")
+    session.expire_all()
+    (verify,) = jobs_of(session, "verify_questions")
+    assert [q["id"] for q in verify.payload["questions"]] == [question.id]
+
+
+def test_a_node_is_never_its_own_subject(client, session, settings, doc):
+    chunk = chunk_with(doc, "BFS recorre")
+    _, out = run_extraction(client, session, settings, chunk,
+        node_item("Sistemas expertos", "Un sistema experto combina conocimiento y razonamiento.", BFS_QUOTE,
+                  subjects=["Sistema experto", "BFS"]))
+    send(client, jobs_of(session, "verify_nodes")[-1].id, verdicts((out["created"][0], "ok", None)))
+    session.expire_all()
+    node = session.get(Node, out["created"][0])
+    assert [s.name for s in node.subjects] == ["BFS"]  # el sujeto homónimo (en singular) se descarta
+    assert [n.name for n in session.scalars(select(Node).where(Node.status == "stub"))] == ["BFS"]

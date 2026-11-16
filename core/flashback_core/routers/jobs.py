@@ -170,6 +170,7 @@ def result(job_id: int, body: ResultRequest, request: Request, session: Session 
         session.rollback()
         job = session.get(Job, job_id)
         job.status, job.invalidated_at, job.lease_expires_at, job.error = "failed", utcnow(), None, str(exc)
+        job_service.settle_failed_questions(session, job, settings, retire=False)
         session.commit()
         raise ApiError(409, "result_conflict", str(exc)) from exc
     except ResultValidationError as exc:

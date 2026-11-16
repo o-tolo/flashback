@@ -27,9 +27,8 @@ def validate_output(job, output, settings):
         errors.append("V1: journal_entry no puede estar vacío")
     if not errors and job.type == "generate_questions":
         _, errors = validate_questions(output, int(job.payload.get("target_count") or 1), settings)
-    if not errors and job.type == "fix_question" and output["result"] == "fixed" and output["question"] is not None:
-        _, errors = validate_questions({"questions": [output["question"]], "skipped_reason": None,
-                                        "journal_entry": output["journal_entry"]}, 1, settings)
+    if not errors and job.type == "fix_question":
+        errors = _fix_errors(job, output, settings)
     if not errors and job.type == "improve_explanation":
         errors = explanation_errors(output["explanation"], job.payload.get("statement", ""), job.payload.get("answer", ""),
                                     settings, "explanation")
@@ -44,6 +43,25 @@ def validate_output(job, output, settings):
             errors.append("user_right requiere categoría si y solo si es verdadero")
     if not errors and job.type in ("build_inventory", "build_outline", "build_refs", "build_section", "build_integrate", "verify_notes"):
         errors.extend(_build_identity_errors(job, output))
+    return errors
+
+
+def _fix_errors(job, output, settings):
+    """Un item por pregunta del trabajo; `fixed` lleva la pregunta corregida (válida) y `unfixable` no."""
+    expected = [q["id"] for q in job.payload["questions"]]
+    actual = [item["id"] for item in output["items"]]
+    if len(actual) != len(expected) or set(actual) != set(expected) or len(set(actual)) != len(actual):
+        return ["items debe contener todas las preguntas exactamente una vez"]
+    errors = []
+    for item in output["items"]:
+        if item["result"] == "unfixable" and item["question"] is not None:
+            errors.append(f"{item['id']}: unfixable requiere question nula")
+        elif item["result"] == "fixed" and item["question"] is None:
+            errors.append(f"{item['id']}: fixed requiere question")
+        elif item["result"] == "fixed":
+            _, found = validate_questions({"questions": [item["question"]], "skipped_reason": None,
+                                           "journal_entry": output["journal_entry"]}, 1, settings)
+            errors.extend(f"{item['id']}: {e}" for e in found)
     return errors
 
 
@@ -74,17 +92,22 @@ def _node_errors(job, output, settings):
         if any((item["v"] == "ok") != (item["c"] is None) for item in output["items"]):
             errors.append("ok requiere categoría nula y bad requiere categoría")
     elif job.type == "adopt_stub":
-        result = output["result"]
-        if result == "none" and any(output.get(k) for k in ("claim", "quote")):
-            errors.append("none requiere claim y quote nulos")
-        if result != "none" and not (output.get("claim") or "").strip():
-            errors.append(f"{result} requiere claim")
-        if result == "text" and not (output.get("quote") or "").strip():
-            errors.append("text requiere quote literal de section")
-        if result in ("inferred", "external") and output.get("quote"):
-            errors.append(f"{result} requiere quote nula")
-        if result == "external" and not payload.get("allow_external"):
-            errors.append("external no está permitido")
+        expected = [item["stub"]["id"] for item in payload["stubs"]]
+        actual = [item["id"] for item in output["items"]]
+        if len(actual) != len(expected) or set(actual) != set(expected) or len(set(actual)) != len(actual):
+            errors.append("items debe contener todos los stubs exactamente una vez")
+        for item in output["items"]:
+            result, tag = item["result"], item["id"]
+            if result == "none" and any(item.get(k) for k in ("claim", "quote")):
+                errors.append(f"{tag}: none requiere claim y quote nulos")
+            if result != "none" and not (item.get("claim") or "").strip():
+                errors.append(f"{tag}: {result} requiere claim")
+            if result == "text" and not (item.get("quote") or "").strip():
+                errors.append(f"{tag}: text requiere quote literal de section")
+            if result in ("inferred", "external") and item.get("quote"):
+                errors.append(f"{tag}: {result} requiere quote nula")
+            if result == "external" and not payload.get("allow_external"):
+                errors.append(f"{tag}: external no está permitido")
     elif job.type == "link_parents":
         errors = _link_errors(job, output)
     elif job.type == "node_question":

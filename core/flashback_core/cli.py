@@ -148,7 +148,9 @@ def graph_command(settings, args):
                 print(f"{len(jobs)} trabajos extract_nodes encolados")
             elif args.graph_action == "advance":
                 print(graph.advance_candidates(session, settings, EmbeddingClient(settings)))
-                print({"question_jobs": graph.enqueue_missing_questions(session, settings)})
+                from .services.verification import flush_waiting_questions
+                print({"question_jobs": graph.enqueue_missing_questions(session, settings),
+                       "verify_jobs": flush_waiting_questions(session, settings)})
                 from .services.links import maybe_consolidate
                 print(maybe_consolidate(session, settings))
                 session.commit()

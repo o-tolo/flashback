@@ -25,6 +25,10 @@ from ..models import (DocumentChunk, Job, Node, NodeAlias, NodeEdge, NodeEvidenc
 SEMANTIC_TO_KIND = {"definition": "concept", "property": "concept", "procedure": "procedure",
                     "comparison": "relation", "formula": "application", "fact": "concept"}
 _ARTICLES = frozenset(("el", "la", "los", "las", "un", "una", "o", "a", "os", "as", "the"))
+# Palabras que acaban en «s» sin ser plural, y plurales en «-ces» de singular en «-z» (el resto de «-ces» viene de «-ce»).
+_INVARIANT = frozenset(("lunes", "martes", "miercoles", "jueves", "viernes", "menos", "pues", "paris"))
+_IRREGULAR = {"matrices": "matriz", "raices": "raiz", "veces": "vez", "cruces": "cruz", "luces": "luz", "voces": "voz",
+              "peces": "pez", "lapices": "lapiz", "directrices": "directriz"}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -36,14 +40,35 @@ def norm(value: str) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", value or "")).strip().lower()
 
 
+def _singular(token: str) -> str:
+    """Raíz de plural de un token (castellano y gallego): quita «-s» y después la «-e» final, de modo que singular y plural
+    coinciden tanto si el singular acaba en vocal («sistemas»/«sistema») como en consonante («redes»/«red») o en «-e»
+    («agentes»/«agente»). Es una clave, no una palabra: solo importa que ambas formas den el mismo resultado.
+    Solo toca palabras (≥ 4 letras): las siglas y los símbolos («DES», «A*», «C++») quedan como están."""
+    if len(token) < 4 or not (token.isascii() and token.isalpha()):
+        return token
+    if token in _IRREGULAR:
+        return _IRREGULAR[token]
+    if token in _INVARIANT:
+        return token
+    if len(token) >= 6 and token.endswith(("ais", "eis", "ois", "uis")):
+        return token[:-2] + "l"  # gallego: animais → animal, papeis → papel
+    if token.endswith("s") and not token.endswith(("sis", "us", "ss")):  # análisis, virus, class: no son plurales
+        token = token[:-1]
+    if len(token) >= 4 and token.endswith("e"):
+        token = token[:-1]
+    return token
+
+
 def entity_key(value: str) -> str:
-    """Clave de nombre de entidad: sin tildes, signos ni artículos iniciales («El perceptrón» = «perceptron»)."""
+    """Clave de nombre de entidad: sin tildes, signos, artículos iniciales ni plural («El perceptrón» = «perceptron»,
+    «Sistemas expertos» = «Sistema experto»)."""
     plain = unicodedata.normalize("NFKD", norm(value))
     plain = "".join(ch for ch in plain if not unicodedata.combining(ch))
     tokens = re.findall(r"[\w*+#.\-]+", plain)
     while len(tokens) > 1 and tokens[0] in _ARTICLES:
         tokens.pop(0)
-    return " ".join(tokens)
+    return " ".join(_singular(t) for t in tokens)
 
 
 def squash(value: str) -> str:
@@ -172,7 +197,7 @@ def find_neighbors(session, node: Node, settings) -> list[dict]:
     found = {row[0]: 1.0 - row[1] for row in rows if 1.0 - row[1] >= settings.node_judge_threshold}
     for other_id in (node.draft or {}).get("same_name", []):  # mismo nombre: siempre al juez
         other = session.get(Node, other_id)
-        if other is not None and other.status in ("active", "candidate") and other_id not in found:
+        if other_id != node.id and other is not None and other.status in ("active", "candidate") and other_id not in found:
             sim = similarity(session, node.id, other_id)
             found[other_id] = sim if sim is not None else 0.0
     ordered = sorted(found.items(), key=lambda item: (-item[1], item[0]))[:settings.node_judge_max_candidates]
@@ -254,12 +279,20 @@ def verify_item(session, node: Node) -> dict:
             "provenance": proposal.get("provenance", node.provenance), "evidence": evidence}
 
 
+def verification_chunk_id(node: Node) -> int | None:
+    """Fragmento contra el que se verifica un nodo. Un padre adoptado por inferencia o por conocimiento general no lo tiene:
+    su evidencia son los claims de sus hijos, así que todos los de un lote van en un único trabajo."""
+    proposal = (node.draft or {}).get("adopted") or {}
+    if proposal.get("provenance") in ("inferred", "external"):
+        return None
+    return proposal.get("chunk_id", node.chunk_id)
+
+
 def enqueue_node_verification(session, nodes: list[Node], settings) -> list[int]:
-    """Un trabajo verify_nodes por fragmento; los nodos sin fragmento (adopción) van juntos."""
+    """Un trabajo verify_nodes por fragmento; los nodos sin fragmento (adopción inferida o externa) van juntos."""
     groups: dict[int | None, list[Node]] = {}
     for node in nodes:
-        chunk_id = ((node.draft or {}).get("adopted") or {}).get("chunk_id", node.chunk_id)
-        groups.setdefault(chunk_id, []).append(node)
+        groups.setdefault(verification_chunk_id(node), []).append(node)
     jobs = []
     for chunk_id, group in groups.items():
         chunk = session.get(DocumentChunk, chunk_id) if chunk_id else None
@@ -358,12 +391,14 @@ def process_extract_nodes(session, job, output, settings, embedder, run):
             continue
         node = Node(**base, status="candidate", provenance="text",
                     draft={"stage": "new", "requires": [r.strip() for r in item["requires"] if r.strip()],
-                           "same_name": names.get(entity_key(name), [])})
+                           "same_name": list(names.get(entity_key(name), []))})  # copia: `names` se amplía después
         session.add(node)
         session.flush()
         session.add(NodeEvidence(node_id=node.id, chunk_id=chunk.id, quote=quote, kind="text", run_id=run.id,
                                  locator=chunk.heading_path))
         for subject in dict.fromkeys(s.strip() for s in item["subjects"] if s.strip()):
+            if entity_key(subject) == entity_key(name):
+                continue  # un nodo no es sujeto de sí mismo: crearía un stub homónimo que se adoptaría como su padre
             session.add(NodeSubject(node_id=node.id, name=subject))
         index[norm(claim)] = node
         names.setdefault(entity_key(name), []).append(node.id)
@@ -639,6 +674,7 @@ def maybe_adopt(session, settings, exclude_job_id: int | None = None) -> list[in
     """Encola la adopción de los stubs pendientes cuando ya no quedan trabajos de nodos en curso.
 
     El trabajo que está entregando su resultado sigue `claimed` hasta que el Core lo acepta: se excluye.
+    Los stubs de un mismo documento van juntos, en lotes de `graph_adopt_batch`.
     """
     busy = session.scalar(select(Job.id).where(Job.type.in_(("extract_nodes", "judge_nodes", "verify_nodes")),
                                                Job.status.in_(["pending", "claimed"]),
@@ -646,20 +682,19 @@ def maybe_adopt(session, settings, exclude_job_id: int | None = None) -> list[in
     pending_nodes = session.scalar(select(Node.id).where(Node.status == "candidate").limit(1))
     if busy is not None or pending_nodes is not None:
         return []
-    jobs = []
+    entries = []
     for stub in session.scalars(select(Node).where(Node.status == "stub").order_by(Node.created_at, Node.id)):
         if (stub.draft or {}).get("adoption") != "pending":
             continue
         children = [c for c in _children(session, stub) if c is not None and c.status == "active" and c.claim]
-        if not children:
-            continue
-        job = enqueue_adoption(session, stub, children, settings)
-        if job is not None:
-            jobs.append(job)
-    return jobs
+        entry = adoption_entry(session, stub, children) if children else None
+        if entry is not None:
+            entries.append(entry)
+    return enqueue_adoptions(session, entries, settings)
 
 
-def enqueue_adoption(session, stub: Node, children: list[Node], settings) -> int | None:
+def adoption_entry(session, stub: Node, children: list[Node]) -> dict | None:
+    """Datos de adopción de un stub: sus hijos y la sección del apunte que lo define, si existe. None si no hay de dónde partir."""
     first = next((c for c in children if c.chunk_id), None)
     if first is None:
         return None
@@ -680,42 +715,67 @@ def enqueue_adoption(session, stub: Node, children: list[Node], settings) -> int
     for child in children[:6]:
         quote = next((e.quote for e in child.evidence if e.quote), None)
         kids.append({"name": child.name, "claim": child.claim, "quote": quote})
-    payload = {"stub": {"id": stub.id, "name": stub.name}, "children": kids,
-               "section": None if section is None else {"chunk_id": section.id, "heading_path": section.heading_path,
-                                                       "content": section.content},
-               "allow_external": bool(settings.graph_external_parents), "language": document.language}
-    job = Job(type="adopt_stub", profile="generate", course_id=stub.course_id, chunk_id=first.chunk_id,
-              priority=settings.priority_bulk, payload=payload)
-    session.add(job)
-    stub.draft = {**(stub.draft or {}), "adoption": "queued", "first_chunk_id": first.chunk_id}
-    session.flush()
-    return job.id
+    item = {"stub": {"id": stub.id, "name": stub.name}, "children": kids,
+            "section": None if section is None else {"chunk_id": section.id, "heading_path": section.heading_path,
+                                                    "content": section.content}}
+    return {"stub": stub, "item": item, "document": document, "first_chunk_id": first.chunk_id}
+
+
+def enqueue_adoptions(session, entries: list[dict], settings) -> list[int]:
+    """Un trabajo adopt_stub por documento y lote de `graph_adopt_batch` stubs."""
+    by_document: dict[tuple, list[dict]] = {}
+    for entry in entries:
+        by_document.setdefault((entry["stub"].course_id, entry["document"].id), []).append(entry)
+    jobs = []
+    for group in by_document.values():
+        for start in range(0, len(group), settings.graph_adopt_batch):
+            batch = group[start:start + settings.graph_adopt_batch]
+            job = Job(type="adopt_stub", profile="generate", course_id=batch[0]["stub"].course_id,
+                      chunk_id=batch[0]["first_chunk_id"], priority=settings.priority_bulk,
+                      payload={"stubs": [e["item"] for e in batch], "allow_external": bool(settings.graph_external_parents),
+                               "language": batch[0]["document"].language})
+            session.add(job)
+            for entry in batch:
+                entry["stub"].draft = {**(entry["stub"].draft or {}), "adoption": "queued",
+                                       "first_chunk_id": entry["first_chunk_id"]}
+            session.flush()
+            jobs.append(job.id)
+    return jobs
 
 
 def process_adopt_stub(session, job, output, settings, embedder, run):
     from .results import ResultConflictError
-    stub = session.get(Node, job.payload["stub"]["id"])
-    if stub is None or stub.status != "stub":
-        raise ResultConflictError("el stub ya no espera adopción")
-    result = output["result"]
-    section = job.payload.get("section")
-    if result == "external" and not settings.graph_external_parents:
-        result = "none"
-    if result == "text" and not (section and quote_in(output.get("quote") or "", section["content"])):
-        result = "none"  # la cita no figura en la sección: no se acepta (ni se degrada a otra fuente)
-    if result in ("text", "inferred", "external") and not (output.get("claim") or "").strip():
-        result = "none"
-    if result == "none":
-        stub.draft = {**(stub.draft or {}), "adoption": "none"}
-        return {"stub": stub.id, "result": "none"}
-    chunk_id = section["chunk_id"] if result == "text" else stub.draft.get("first_chunk_id")
-    stub.draft = {**stub.draft, "adoption": "verifying", "adopted": {
-        "claim": output["claim"].strip(), "semantic_type": output.get("semantic_type") or "definition",
-        "provenance": result, "chunk_id": chunk_id, "quote": (output.get("quote") or "").strip() or None,
-        "children": job.payload["children"], "run_id": run.id,
-        "evidence": [{"kind": "text", "quote": (output.get("quote") or "").strip()}] if result == "text" else None}}
+    entries = {item["stub"]["id"]: item for item in job.payload["stubs"]}
+    stubs = {sid: session.get(Node, sid) for sid in entries}
+    results, skipped, adopted = {}, [], []
+    for item in output["items"]:
+        stub = stubs[item["id"]]
+        if stub is None or stub.status != "stub":
+            skipped.append(item["id"])
+            continue
+        result, section = item["result"], entries[stub.id].get("section")
+        if result == "external" and not settings.graph_external_parents:
+            result = "none"
+        if result == "text" and not (section and quote_in(item.get("quote") or "", section["content"])):
+            result = "none"  # la cita no figura en la sección: no se acepta (ni se degrada a otra fuente)
+        if result in ("text", "inferred", "external") and not (item.get("claim") or "").strip():
+            result = "none"
+        results[stub.id] = result
+        if result == "none":
+            stub.draft = {**(stub.draft or {}), "adoption": "none"}
+            continue
+        quote = (item.get("quote") or "").strip()
+        chunk_id = section["chunk_id"] if result == "text" else stub.draft.get("first_chunk_id")
+        stub.draft = {**stub.draft, "adoption": "verifying", "adopted": {
+            "claim": item["claim"].strip(), "semantic_type": item.get("semantic_type") or "definition",
+            "provenance": result, "chunk_id": chunk_id, "quote": quote or None,
+            "children": entries[stub.id]["children"], "run_id": run.id,
+            "evidence": [{"kind": "text", "quote": quote}] if result == "text" else None}}
+        adopted.append(stub)
+    if not results:
+        raise ResultConflictError("los stubs ya no esperan adopción")
     session.flush()
-    return {"stub": stub.id, "result": result, "verify_jobs": enqueue_node_verification(session, [stub], settings)}
+    return {"results": results, "skipped": skipped, "verify_jobs": enqueue_node_verification(session, adopted, settings)}
 
 
 def _apply_adoption(session, stub: Node, run_id) -> None:
@@ -747,19 +807,23 @@ def embed_new_active(session, embedder, nodes: list[Node]) -> None:
 # Pregunta por nodo
 # ---------------------------------------------------------------------------------------------------------------------
 
-def flush_question_verification(session, job, chunk, settings):
-    """Verifica juntas las preguntas de un fragmento: se espera a que no queden preguntas por generar de él."""
-    from .verification import enqueue_verification
+def flush_question_verification(session, job, chunk, settings) -> list[int]:
+    """Verifica juntas las preguntas de un fragmento: se espera a que no queden preguntas por generar de él.
+
+    Lo llama TODO trabajo node_question al terminar, también el que activa sus preguntas sin verificarlas (padre adoptivo):
+    si fuera el último del fragmento y no llamara, las preguntas que dejaron esperando los anteriores no se verificarían nunca.
+    Se saltan las que ya viajan en una verificación o están en corrección.
+    """
+    from .verification import enqueue_waiting, in_flight_question_ids
+    session.flush()  # sin autoflush: las preguntas activadas por este trabajo deben dejar de figurar como pendientes
     if session.scalar(select(Job.id).where(Job.type == "node_question", Job.chunk_id == chunk.id, Job.id != job.id,
                                            Job.invalidated_at.is_(None), Job.status.in_(["pending", "claimed"])).limit(1)):
-        return None
-    sent = {q["id"] for j in session.scalars(select(Job).where(Job.type == "verify_questions", Job.chunk_id == chunk.id,
-                                                              Job.status.in_(["pending", "claimed"])))
-            for q in j.payload.get("questions", [])}
+        return []
+    busy = in_flight_question_ids(session)
     waiting = [q for q in session.scalars(select(Question).where(
         Question.chunk_id == chunk.id, Question.status == "pending_verification", Question.node_id.is_not(None))
-        .order_by(Question.created_at, Question.id)) if q.id not in sent]
-    return enqueue_verification(session, job, chunk, waiting, [], 0, settings)
+        .order_by(Question.created_at, Question.id)) if q.id not in busy]
+    return [verify.id for verify in enqueue_waiting(session, job, chunk, waiting, settings)]
 
 
 def process_node_question(session, job, output, settings, embedder, run):
@@ -802,9 +866,9 @@ def process_node_question(session, job, output, settings, embedder, run):
             activated.append(question.id)
     if not created and skipped:
         raise ResultConflictError("los nodos ya no necesitan pregunta")
-    verify = flush_question_verification(session, job, chunk, settings) if len(activated) < len(created) else None
+    verify = flush_question_verification(session, job, chunk, settings)
     return {"questions": created, "activated": activated, "skipped": skipped,
-            "verify_job_id": verify.id if verify else None}
+            "verify_job_id": verify[0] if verify else None, "verify_jobs": verify}
 
 
 # ---------------------------------------------------------------------------------------------------------------------

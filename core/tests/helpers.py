@@ -53,3 +53,9 @@ def review(client, question_id):
     }]})
     assert response.status_code == 200, response.text
     assert response.json()["outcomes"][0]["status"] == "applied"
+
+
+def fix_output(question_id, question=None, journal="Corregida."):
+    """Salida de fix_question: un item por pregunta; sin `question` es `unfixable`."""
+    return {"items": [{"id": question_id, "result": "fixed" if question else "unfixable", "question": question}],
+            "journal_entry": journal}

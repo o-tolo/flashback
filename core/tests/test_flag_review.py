@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from flashback_core.models import Job, QuestionFlag
 from tests.conftest import headers
-from tests.helpers import question_for, setup_document
+from tests.helpers import fix_output, question_for, setup_document
 from tests.test_flags_and_capability import flag
 
 
@@ -75,7 +75,7 @@ def test_corrected_flag_approved_preserves_or_resets_fsrs(client, session, setti
     corrected["statement"] = "¿Qué elementos une una arista en un grafo?"
     if changed:
         corrected["answer"] = "Nodos"
-    result = send(client, fix, {"result": "fixed", "question": corrected, "journal_entry": "Corregida."})
+    result = send(client, fix, fix_output(qid, corrected))
     session.expire_all()
     assert session.get(Question, qid).payload == QUESTION
     result = send(client, result["verify_job_id"], decision(qid, "ok"))
@@ -97,7 +97,7 @@ def test_unfixable_and_invalid_verdict(client, session, settings):
         "worker_id": "fake", "output": flag_decision(qid, True)})
     assert invalid.status_code == 422
     fix = send(client, jid, flag_decision(qid, True, "ambiguous"))["fix_jobs"][0]
-    send(client, fix, {"result": "unfixable", "question": None, "journal_entry": "No corregible."})
+    send(client, fix, fix_output(qid))
     session.expire_all()
     assert session.get(Question, qid).status == "retired"
 
@@ -150,7 +150,7 @@ def test_corrected_flag_rejected_again_retires(client, session, settings):
     fix = send(client, jid, flag_decision(qid, True, "ambiguous"))["fix_jobs"][0]
     corrected = deepcopy(QUESTION)
     corrected["statement"] = "¿Qué elementos une una arista en un grafo?"
-    verify = send(client, fix, {"result": "fixed", "question": corrected, "journal_entry": "Corregida."})["verify_job_id"]
+    verify = send(client, fix, fix_output(qid, corrected))["verify_job_id"]
     send(client, verify, decision(qid, "bad", "ambiguous"))
     session.expire_all()
     assert session.get(Question, qid).status == "retired"
@@ -175,7 +175,7 @@ def test_corrected_statement_refreshes_existing_vector(client, session, settings
     fix = send(client, jid, flag_decision(qid, True, "ambiguous"))["fix_jobs"][0]
     corrected = deepcopy(QUESTION)
     corrected["statement"] = "¿Qué elementos une una arista en un grafo?"
-    verify = send(client, fix, {"result": "fixed", "question": corrected, "journal_entry": "Corregida."})["verify_job_id"]
+    verify = send(client, fix, fix_output(qid, corrected))["verify_job_id"]
     send(client, verify, decision(qid, "ok"))
     session.expire_all()
     assert session.execute(text("select count(*) from vec_questions where question_id=:id"), {"id": qid}).scalar() == 1
@@ -189,3 +189,12 @@ def test_same_question_cannot_join_two_open_batches(client, session, settings):
     send(client, jid, flag_decision(qid, False))
     session.expire_all()
     assert {f.status for f in session.scalars(select(QuestionFlag).where(QuestionFlag.question_id == qid))} == {"rejected"}
+
+
+def test_flag_fix_is_a_batch_of_one_with_the_flag_category(client, session, settings):
+    qid, jid, replica, cursor = flagged_question(client, session, settings)
+    fix = send(client, jid, flag_decision(qid, True, "ambiguous"))["fix_jobs"][0]
+    session.expire_all()
+    payload = session.get(Job, fix).payload
+    assert payload["origin"] == "flag" and [(q["id"], q["category"]) for q in payload["questions"]] == [(qid, "ambiguous")]
+    assert payload["verifier_note"] and payload["round"] == 0
