@@ -4,6 +4,15 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Ahorro de cuota de Codex: directorio fijo, caché del prompt y `gpt-6-luna` en generación (2026-11-20, rama `feat/grafo-conceptos`)
+
+- **Hallazgo**: el 55 % del gasto del grafo es verificación y cada llamada pesa ~13k tokens, casi todos prefijo fijo de Codex. El backend creaba un directorio temporal distinto por llamada, así que la caché del prompt nunca acertaba (`cached_input_tokens` = 0).
+- **`CodexCLIBackend`**: trabaja en un directorio fijo (`~/.cache/flashback/codex-cwd`; `workdir: random` para el comportamiento anterior). `ChatResult` incorpora `tokens_cached` y `tokens_reasoning`. Pendiente: guardarlos en `generation_runs` (hoy el Core solo guarda `tokens_in/out` y sobrestima el gasto).
+- **Perfil `generate` con `gpt-6-luna` medium** (config local; `verify` sigue en `gpt-6.1-terra` xhigh, fijo). A/B con juez terra xhigh: `node_question` 83 % `ok` (luna-medium) frente a 69 % (terra-medium), diferencia no significativa; `extract_nodes` 98 % en ambos, aunque luna extrae algo menos de nodos. Sin probar: `fix_question`, `adopt_stub`, `link_parents` (todas se verifican después).
+- **`usage_limit_wait`**: al agotarse la cuota el Worker espera hasta la hora indicada por Codex (pausa por perfil) y reanuda solo.
+- **`flashback-core doctor`**: arreglo del error HTTP al consultar el Core (`cli.py`) y prueba en `test_pending_embeddings.py`.
+- Benchmark (fuera del repo): `flashback-benchmark/`.
+
 ## Preparación del despliegue del grafo: embeddings como servicio y vectorización por lotes (2026-11-16, rama `feat/grafo-conceptos`)
 
 - **Hallazgo**: en las dos pruebas del Capítulo 3 los 518 fragmentos no tenían vector. Tras `reindex-embeddings` los fragmentos solo se vectorizaban al reingerir el documento, en una única petición con

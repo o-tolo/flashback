@@ -27,6 +27,10 @@ def usage_limit_wait(message, now=None):
     hour = int(found.group(1)) % 12 + (12 if found.group(3).upper() == "PM" else 0)
     target = now.replace(hour=hour, minute=int(found.group(2)), second=0, microsecond=0)
     if target <= now:
+        # El aviso trunca al minuto y Codex tarda en levantar el límite: si la hora citada pasó hace poco, se reintenta enseguida;
+        # darla por «mañana» dejaba el perfil 12 h en pausa con la cuota ya disponible.
+        if now - target <= timedelta(minutes=15):
+            return 60
         target += timedelta(days=1)
     return int(min(max((target - now).total_seconds() + 30, 60), 12 * 3600))
 
@@ -121,7 +125,7 @@ class CodexCLIBackend(LLMBackend):
     HTTP_BASE_URL = "https://chatgpt.com/backend-api/codex"
 
     def __init__(self, model, timeout_s=300, context_size=128000, executable="codex", effort="",
-                 transport="default", stream_idle_timeout_s=60, runaway_whitespace=200, runaway_retries=2):
+                 transport="default", stream_idle_timeout_s=60, runaway_whitespace=200, runaway_retries=2, workdir=""):
         if int(runaway_whitespace) < 0 or int(runaway_retries) < 0:
             raise ValueError("runaway_whitespace y runaway_retries no pueden ser negativos")
         self.runaway_whitespace, self.runaway_retries = int(runaway_whitespace), int(runaway_retries)
@@ -137,6 +141,18 @@ class CodexCLIBackend(LLMBackend):
         if effort and effort not in ("minimal", "low", "medium", "high", "xhigh"):
             raise ValueError("effort debe ser minimal, low, medium, high o xhigh")
         self.effort = effort
+        # Directorio de trabajo de codex. Con uno fijo el contexto inicial del prompt es idéntico entre llamadas y el servidor sirve
+        # desde su caché casi todo el prefijo fijo (≈ 12k tokens, mucho más baratos en cuota). `random` crea uno nuevo por llamada.
+        self.workdir = str(workdir or "")
+        if self.workdir != "random" and not self.workdir:
+            self.workdir = str(Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "flashback" / "codex-cwd")
+
+    def _working_directory(self, fallback):
+        """Directorio fijo (vacío, creado si falta) o el temporal de la llamada si workdir=random."""
+        if self.workdir == "random":
+            return fallback
+        Path(self.workdir).mkdir(parents=True, exist_ok=True)
+        return self.workdir
 
     def health(self):
         try:
@@ -205,7 +221,7 @@ class CodexCLIBackend(LLMBackend):
                 # El registro de codex se conserva en un temporal para explicar cuelgues y fallos.
                 default_log = "info,codex_api::sse::responses=trace" if watch is not None else "info"
                 env = {**os.environ, "RUST_LOG": os.environ.get("CODEX_RUST_LOG", default_log)}
-                process = subprocess.Popen(command, cwd=directory, stdin=prompt_file, stdout=events, stderr=errors,
+                process = subprocess.Popen(command, cwd=self._working_directory(directory), stdin=prompt_file, stdout=events, stderr=errors,
                                            env=env, start_new_session=True)
                 last_check = 0.0
                 try:
@@ -238,7 +254,7 @@ class CodexCLIBackend(LLMBackend):
                     except (OSError, ValueError, UnicodeError, ValidationError) as exc:
                         raise RuntimeError("codex exec devolvió una salida JSON inválida") from exc
                     events.seek(0)
-                    tokens_in = tokens_out = 0
+                    tokens_in = tokens_out = tokens_cached = tokens_reasoning = 0
                     for line in events:
                         try:
                             event = json.loads(line)
@@ -246,10 +262,12 @@ class CodexCLIBackend(LLMBackend):
                                 usage = event.get("usage") or {}
                                 tokens_in = int(usage.get("input_tokens") or 0)
                                 tokens_out = int(usage.get("output_tokens") or 0)
+                                tokens_cached = int(usage.get("cached_input_tokens") or 0)
+                                tokens_reasoning = int(usage.get("reasoning_output_tokens") or 0)
                         except (ValueError, TypeError, AttributeError):
                             continue
                     on_progress(tokens_out, tokens_out / max(time.monotonic() - start, 0.001))
-                    return ChatResult(result, "stop", tokens_in, tokens_out)
+                    return ChatResult(result, "stop", tokens_in, tokens_out, tokens_cached, tokens_reasoning)
                 finally:
                     if process.poll() is None:
                         try:

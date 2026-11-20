@@ -15,6 +15,7 @@ from test_verify_flagged import GOOD, job
 
 @pytest.fixture
 def fake_codex(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))  # el directorio fijo de codex no debe tocar el HOME real
     path = tmp_path / "codex"
     log = tmp_path / "call.json"
     path.write_text('''#!/usr/bin/env python3
@@ -55,7 +56,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 21, "outpu
     return path, log
 
 
-def test_invocation_and_valid_worker_result(fake_codex):
+def test_invocation_and_valid_worker_result(fake_codex, tmp_path):
     executable, log = fake_codex
     backend = CodexCLIBackend("economic-model", executable=str(executable))
     core = FakeCore(job())
@@ -71,6 +72,15 @@ def test_invocation_and_valid_worker_result(fake_codex):
     assert args[args.index("--model") + 1] == "economic-model"
     assert args[-1] == "-" and "Pregunta" in call["prompt"]
     assert call["schema"] == job()["output_schema"]
+    assert call["cwd"] == str(tmp_path / "cache" / "flashback" / "codex-cwd") and os.path.isdir(call["cwd"])  # fijo: mantiene la caché del prompt
+
+
+def test_random_workdir_is_removed_after_the_call(fake_codex, tmp_path):
+    executable, log = fake_codex
+    backend = CodexCLIBackend("economic-model", executable=str(executable), workdir="random")
+    core = FakeCore(job())
+    make_worker(core, backend, "verify").run_once()
+    call = json.loads(log.read_text())
     assert "flashback-codex-" in call["cwd"] and not os.path.exists(call["cwd"])
 
 
@@ -214,6 +224,9 @@ def test_usage_limit_wait_is_read_from_the_message():
     assert usage_limit_wait("try again at 11:19 PM.", now) == 5 * 60 + 30
     assert usage_limit_wait("try again at 9:05 AM", now) == (9 * 3600 + 5 * 60 + 24 * 3600 - (23 * 3600 + 14 * 60)) + 30
     assert usage_limit_wait("sin hora", now) == 600
+    just_after = datetime(2026, 11, 16, 17, 9, 31)
+    assert usage_limit_wait("try again at 5:09 PM", just_after) == 60  # la hora citada pasó hace segundos: reintentar pronto
+    assert usage_limit_wait("try again at 5:09 PM", datetime(2026, 11, 16, 17, 30, 0)) == 12 * 3600  # pasó hace rato: es la de mañana
 
 
 def timed(function):

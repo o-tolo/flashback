@@ -19,6 +19,7 @@ backends:
     runaway_whitespace: 200     # blancos seguidos que delatan una salida desbocada (0 = sin guarda; requiere transport: http)
     runaway_retries: 2          # repeticiones dentro del mismo trabajo tras abortar una salida desbocada
     context_size: 128000
+    # workdir: random   # por defecto codex trabaja siempre en ~/.cache/flashback/codex-cwd, lo que permite reutilizar la caché del prompt (~12k tokens fijos por llamada); `random` usa un directorio nuevo por llamada (sin caché)
     # Ruta absoluta de la CLI si no está en el PATH del servicio systemd (suele estar en ~/.local/bin):
     # executable: /home/USUARIO/.local/bin/codex
 profiles:

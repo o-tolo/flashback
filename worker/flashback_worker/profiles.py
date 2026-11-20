@@ -31,7 +31,8 @@ def build_backends(profiles):
                                            stream_idle_timeout_s=spec.get("stream_idle_timeout_s",
                                                                           config.get("stream_idle_timeout_s", 60)),
                                            runaway_whitespace=spec.get("runaway_whitespace", config.get("runaway_whitespace", 200)),
-                                           runaway_retries=spec.get("runaway_retries", config.get("runaway_retries", 2)))
+                                           runaway_retries=spec.get("runaway_retries", config.get("runaway_retries", 2)),
+                                           workdir=spec.get("workdir", config.get("workdir", "")))
         elif config.get("type") == "openai_chat":
             result[name] = OpenAIChatBackend(spec.get("base_url", config.get("base_url", "http://127.0.0.1:8080/v1")),
                                              spec.get("model", config.get("model", "")))
