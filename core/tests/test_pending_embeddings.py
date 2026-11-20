@@ -101,3 +101,15 @@ def test_cli_embeds_every_pending_question_not_just_the_first_batch(settings, se
     session.expire_all()
     assert all(q.embedded_at is not None for q in session.scalars(select(Question)))
     assert lines[-1].endswith("5 preguntas vectorizados.")
+
+
+def test_doctor_counts_an_http_error_from_the_embedding_server_as_up(settings, capsys, monkeypatch):
+    import flashback_core.cli as cli
+    from urllib.error import HTTPError
+
+    def answer(url, timeout=None):
+        raise HTTPError(url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(cli, "urlopen", answer)
+    cli.doctor(settings)
+    assert "Embeddings: responde (HTTP 404)" in capsys.readouterr().out.replace("✓ ", "")

@@ -10,6 +10,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import sqlite_vec
@@ -268,6 +269,8 @@ def doctor(settings):
         try:
             with urlopen(url.rstrip("/") + ("/health" if label == "LLM" else "/"), timeout=2) as response:
                 report(label, "✓", str(response.status))
+        except HTTPError as exc:  # contestó: el servicio está arriba aunque no tenga esa ruta (el de embeddings solo expone /health y /v1/embeddings)
+            report(label, "✓", f"responde (HTTP {exc.code})")
         except Exception as exc:
             report(label, "⚠", str(exc))
     if shutil.which("tailscale"):
