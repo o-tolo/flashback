@@ -3,6 +3,12 @@
 Los identificadores internos (estados, tipos de trabajo, reglas de lint) se conservan en la base
 de datos y en la API; aquí solo se traducen para quien usa la pantalla.
 """
+import hashlib
+from pathlib import Path
+
+## @brief Huella corta del CSS y el JS propios: se añade como `?v=` a sus URL para que el navegador no use una copia vieja tras una actualización.
+ASSET_VERSION = hashlib.sha256(b"".join((Path(__file__).parent / "static" / name).read_bytes()
+                                        for name in ("app.css", "app.js", "graph_map.js", "htmx.min.js"))).hexdigest()[:10]
 
 LINT_STATUS = {"ok": "Correcto", "warn": "Con avisos", "error": "Con errores"}
 LINT_HELP = {
@@ -142,6 +148,7 @@ def install(env):
     f["basename"] = lambda v: (v or "").rsplit("/", 1)[-1]
     f["graph_label"] = lambda v, group: GRAPH_LABELS.get(group, {}).get(v, v)
     env.globals.update(
+        asset_v=ASSET_VERSION,
         job_status_label=job_status_label, job_status_class=job_status_class,
         QUESTION_STATUS=QUESTION_STATUS, QUESTION_STATUS_CLASS=QUESTION_STATUS_CLASS,
         QUESTION_STATUS_HELP=QUESTION_STATUS_HELP, LINT_HELP=LINT_HELP, LINT_RULES=LINT_RULES,

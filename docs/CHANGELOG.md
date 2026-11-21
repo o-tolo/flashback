@@ -4,6 +4,14 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Mapa del grafo: niveles, estado de estudio y filtros explicados (2026-11-21, rama `feat/grafo-conceptos`)
+
+- **Niveles de jerarquía** (`services/graph_map.hierarchy_levels`): nivel 0 = fundamentos; cada concepto está un nivel por debajo del más profundo de sus prerrequisitos (tolera ciclos). Nueva disposición «Por niveles» (por defecto): una franja por nivel con su cabecera, ordenada por asignatura y por el baricentro de los vecinos; «Libre» conserva la de fuerzas.
+- **Estado de estudio** por concepto (`study`, a partir de la pregunta activa y `question_states`): desbloqueado, aprendiendo (contestado y nunca acertado), listo para estrenar, bloqueado por un prerrequisito (misma regla que `planning.blocked_new`) o sin pregunta activa, con repasos, fallos, última respuesta y fechas.
+- Filtros: «Qué has estudiado» (también repasados y última respuesta fallada), rango de niveles, «Atenuar en vez de ocultar», cadena completa de prerrequisitos y dependientes al seleccionar. Color por estado de estudio o por nivel. Recorrido con el teclado (↑ prerrequisito, ↓ dependiente, ←/→ mismo nivel).
+- **Claridad**: panel lateral con pestañas Concepto / Filtros / Lista; cada filtro lleva su explicación, la leyenda indica el modo de color y una línea de estado resume los filtros activos y cuántos conceptos se ven. Botón «Restablecer». Por defecto se muestra una asignatura y se ocultan los conceptos sin enlaces.
+- **Caché**: el CSS y el JS propios se sirven con `?v=<huella>` (`labels.ASSET_VERSION`); tras actualizar el Core el navegador usaba el JS anterior con el HTML nuevo, y los filtros nuevos no hacían nada.
+
 ## Selección `weighted-finish-v4`: no repetir lo respondido hace menos de 24 h (2026-11-21, rama `feat/grafo-conceptos`)
 
 - **Problema**: al contestar 20 preguntas y pedir otras 20 una hora después se repetían preguntas. Un acierto ya se programa a ≥ 1 día, pero un fallo vence a los 10 minutos (`AGAIN_DELAY`) y la fase de repasos va entera antes que la de nuevas, de modo que lo fallado volvía antes que cualquier pregunta nueva (no por recuerdo bajo: repasada hace una hora tiene recuerdo ~0,98). Eso es repetición, no repetición espaciada.
