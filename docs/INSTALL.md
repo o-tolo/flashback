@@ -199,7 +199,7 @@ la herramienta de [LLM.md](LLM.md).
 
 ## Actualizar a la versión con grafo de conceptos
 
-1. **Instala primero el APK** y después actualiza el Core: el Core publica `weighted-finish-v3` y un APK anterior lo rechaza (`ProtocolException`; conserva su réplica y sus respuestas).
+1. **Instala primero el APK** y después actualiza el Core: el Core publica `weighted-finish-v4` y un APK anterior lo rechaza (`ProtocolException`; conserva su réplica y sus respuestas).
 2. Haz una copia (`flashback-core backup`) y `flashback-core migrate`: aplica `0009` (tablas del grafo) y `0010` (desbloqueo y prerrequisitos en el feed móvil, que se vuelve a capturar). Los móviles hacen un bootstrap nuevo porque cambia `selection_version`.
 3. Levanta el servidor de embeddings (`deploy/embedding-server/server.py`) y comprueba `EMBEDDING_*` en `core.env`; el grafo necesita `google/embeddinggemma-2` (768 dimensiones). Si cambias de modelo: `flashback-core reindex-embeddings`.
 4. Tras cambiar de modelo de embeddings, `flashback-core reindex-embeddings --embed` (el servidor debe estar arriba).

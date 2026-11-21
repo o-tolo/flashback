@@ -161,7 +161,7 @@ def test_feed_publishes_prerequisites_attention_and_unlock_state(client, session
     root, q_root = node(session, owner, 1, "Raíz")
     _, q_child = node(session, owner, 2, "Hijo", parents=[root], provenance="inferred")
     boot = feed(client, "bootstrap")
-    assert boot["parameters"]["selection_version"] == "weighted-finish-v3"
+    assert boot["parameters"]["selection_version"] == "weighted-finish-v4"
     records = question_records(boot)
     assert records[q_child.id]["prerequisite_question_ids"] == [q_root.id] and records[q_child.id]["attention"] == "inferred"
     assert records[q_root.id]["prerequisite_question_ids"] == [] and records[q_root.id]["attention"] is None

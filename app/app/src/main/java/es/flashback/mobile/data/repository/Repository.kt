@@ -101,7 +101,7 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
         // Estado efectivo de cada pregunta: el del Core con lo contestado sin sincronizar encima (FSRS y desbloqueo provisionales).
         val live = records.filter { it.entity == "question" && !it.deleted }.associate { it.id to (it to effectiveQuestion(decode<Question>(it.json!!), provisional[it.id], progress[it.id])) }
         // v3: bloqueo por prerrequisitos y propagación del fallo, sobre TODAS las preguntas publicadas (no solo las de las asignaturas elegidas).
-        val v3 = meta.parameters.selection_version == SELECTION_V3
+        val v3 = meta.parameters.selection_version in GRAPH_SELECTIONS
         val gates = if (v3) live.values.map { it.second }.filter { Mcq.valid(it, meta.parameters.distractors_shown) }.associate { it.id to gateOf(it) } else emptyMap()
         val locked = Planning.blockedNew(gates); val propagated = Planning.failureDue(gates)
         val candidates = live.values.mapNotNull { (row, q) ->
@@ -115,10 +115,10 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
             if (!fresh && state.due == null) return@mapNotNull null
             val elapsed = state.last_review?.let { Duration.between(instant(it), now).toMillis().coerceAtLeast(0) / 86400000.0 } ?: 0.0
             Candidate(q.id, q.course_id, course.review_group_id, fresh, if (fresh) null else Planning.retrievability(state.stability, elapsed), state.due,
-                SessionItem(q, row.revision, course.name, groups[course.review_group_id]?.name ?: "", course.review_group_id, emptyList(), isNew = fresh))
+                SessionItem(q, row.revision, course.name, groups[course.review_group_id]?.name ?: "", course.review_group_id, emptyList(), isNew = fresh), state.last_review?.let { instant(it) })
         }
         val usage = effectiveUsage(meta, pending, history, now)
-        val selected = Planning.select(candidates, groups.mapValues { it.value.weight }, minOf(criteria.limit.coerceIn(1,500).toLong(), usage.dailyRemaining).toInt(), usage.newRemaining, (Planning.ordinal(usage.today) + usage.reviews).toBigInteger(), exactWeights, meta.parameters.selection_version)
+        val selected = Planning.select(candidates, groups.mapValues { it.value.weight }, minOf(criteria.limit.coerceIn(1,500).toLong(), usage.dailyRemaining).toInt(), usage.newRemaining, (Planning.ordinal(usage.today) + usage.reviews).toBigInteger(), exactWeights, meta.parameters.selection_version, now)
         return Plan(selected.map { it.item!!.copy(options = Mcq.options(it.item.question, meta.parameters.distractors_shown)) }, usage, invalid, selected.count { !it.isNew }, selected.count { it.isNew })
     }
     suspend fun createSession(criteria: Criteria, now: Instant = Instant.now()): ReviewSession = db.withTransaction {

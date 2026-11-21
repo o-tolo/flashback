@@ -4,6 +4,13 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Selección `weighted-finish-v4`: no repetir lo respondido hace menos de 24 h (2026-11-21, rama `feat/grafo-conceptos`)
+
+- **Problema**: al contestar 20 preguntas y pedir otras 20 una hora después se repetían preguntas. Un acierto ya se programa a ≥ 1 día, pero un fallo vence a los 10 minutos (`AGAIN_DELAY`) y la fase de repasos va entera antes que la de nuevas, de modo que lo fallado volvía antes que cualquier pregunta nueva (no por recuerdo bajo: repasada hace una hora tiene recuerdo ~0,98). Eso es repetición, no repetición espaciada.
+- **Cambio** (solo la selección; FSRS, historial y feed no cambian): tercera fase de *enfriadas*. Una pregunta no nueva con `last_review` de hace menos de 24 h (`COOLDOWN`, ventana deslizante) no compite con los repasos ni con las nuevas y solo rellena el presupuesto que quede, de la repasada hace más tiempo a la más reciente dentro de cada grupo; no gasta el cupo de nuevas. Si no hay nada más, sale: se reordena la cola, no se excluye. Los padres vencidos por propagación del fallo también se enfrían. `AGAIN_DELAY` se mantiene en 10 minutos para que una fallida siga siendo elegible como relleno.
+- Core (`planning.is_cooled`, `select_candidates(..., now)`) y app (`Planning.isCooled`, `Planning.select(..., now)`) con vectores portables nuevos (`selection_cases` con `now_unix` y `last_review_unix`). `SELECTION_VERSION` pasa a `weighted-finish-v4` por defecto; v1–v3 siguen disponibles. Un APK anterior rechaza v4: **instalar primero el APK y después el Core**.
+- Pruebas: `tests/test_cooldown.py`, vectores en `test_daily_plan.py`, `DomainTest` y `RepositoryTest`.
+
 ## Mapa visual del grafo (2026-11-20, rama `feat/grafo-conceptos`)
 
 - **`/ui/graph/map`** (entrada «Mapa del grafo» del menú): lienzo con disposición por fuerzas (sin dependencias ni CDN; `ui/static/graph_map.js`). Cada punto es un concepto y cada línea un prerrequisito; relleno = tiene pregunta activa, anillo = no la tiene, trazo discontinuo = sin definir. Zoom con la rueda, arrastrar el fondo o los nodos, búsqueda por nombre o texto, filtro por asignatura, color por asignatura / tipo / estado de la pregunta y etiquetas según el zoom.

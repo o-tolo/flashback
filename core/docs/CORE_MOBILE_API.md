@@ -79,7 +79,7 @@ Todos los instantes de esta API son ISO 8601 con UTC (`Z` o `+00:00`).
     "daily_question_budget": 10000,
     "daily_review_goal": 20,
     "distractors_shown": 3,
-    "selection_version": "weighted-finish-v3",
+    "selection_version": "weighted-finish-v4",
     "offline_rescheduling": false
   },
   "generated_at": "2026-10-19T12:00:00Z"
@@ -225,8 +225,12 @@ incluyen todos los grupos habilitados. Manual exige filtros explícitos y puede
 incluir grupos deshabilitados. Filtro desconocido: 404; petición inválida: 422.
 El cliente puede construir el mismo conjunto desde su catálogo y parámetros.
 
-Reglas **weighted-finish-v3** (v2 y v1 siguen disponibles con `SELECTION_VERSION`; v1 y v2 ignoran el grafo). Un APK
-anterior rechaza v3 con `ProtocolException`: instalar primero la app y después actualizar el Core:
+Reglas **weighted-finish-v4** (v3, v2 y v1 siguen disponibles con `SELECTION_VERSION`; v1 y v2 ignoran el grafo; v3 no
+enfría). Un APK anterior rechaza v4 con `ProtocolException`: instalar primero la app y después actualizar el Core.
+**v4, enfriamiento:** una pregunta no nueva con `state.last_review` posterior a `ahora − 24 h` (ventana deslizante) está
+*enfriada*: no entra en la fase de vencidas ni en la de nuevas y solo rellena el presupuesto restante, tras ambas, sin gastar
+el cupo de nuevas; dentro de cada grupo salen de la `last_review` más antigua a la más reciente (desempate: hash del id y
+id). Es el único cambio sobre v3 y no añade campos al feed:
 
 1. Excluir preguntas no activas, inválidas o sin estado, y due futuro. `new` exige
    estado new, reps=0, last_review=null. Vencidas: las demás con due <= ahora.

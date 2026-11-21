@@ -52,13 +52,14 @@ Reglas que conviene recordar:
 - **Verificación**: un nodo se verifica una vez; las aristas no se aplican hasta que se verifica. Los padres adoptados `inferred`/`external` se verifican sin fragmento (su evidencia son sus hijos) y su pregunta nace activa con la etiqueta «estate atento».
 - **Preguntas atascadas**: todo `node_question` verifica las que dejaron esperando los anteriores del fragmento, y `flush_waiting_questions` (en `graph advance` y al fallar un trabajo) recoge las que se quedaron sin verificación.
 
-## Bloqueo y selección (`weighted-finish-v3`)
+## Bloqueo y selección (`weighted-finish-v3`, enfriamiento en `weighted-finish-v4`)
 
 - **Prerrequisitos efectivos** (`services/prerequisites.py`): por pregunta, la lista de preguntas **activas** de las que depende; un padre sin pregunta activa (stub, sin pregunta, retirada) es transparente y se mira a sus padres. Se recalcula solo, antes de cada commit que toque nodos, aristas o preguntas de nodo, y se publica en el feed (`prerequisite_question_ids`).
 - **Desbloqueo**: el primer acierto de la pregunta del padre (`unlocked_at`); es monótono y la reconciliación entre dispositivos es el mínimo.
 - **Selección**: una pregunta *nueva* queda fuera mientras algún prerrequisito presente en el catálogo no tenga `unlocked_at`. Si la última respuesta de un hijo fue incorrecta y su padre inmediato no se repasó después, ese padre es elegible aunque su `due` sea futuro (nunca abuelos; FSRS no cambia). Las funciones puras (`planning.blocked_new`, `planning.failure_due`) tienen vectores portables en `core/tests/fixtures/planning_v1.json` que la app reproduce igual.
 - **App**: calcula un estado provisional local (`provisional_progress`) y el desbloqueo es inmediato en la siguiente planificación, sin conexión. Contrato completo en `core/docs/CORE_MOBILE_API.md`.
-- **Orden de despliegue**: primero el APK nuevo y después el Core (un APK anterior rechaza `weighted-finish-v3`). Las versiones anteriores de la selección siguen disponibles con `SELECTION_VERSION` y no usan el grafo.
+- **Enfriamiento (`weighted-finish-v4`, v3 más esto)**: una pregunta repasada hace menos de 24 h (`COOLDOWN`, ventana deslizante desde `last_review`) está *enfriada* y no compite con los repasos ni con las nuevas: solo rellena lo que quede del presupuesto, y dentro de cada grupo sale la repasada hace más tiempo primero. Un acierto ya se programa a ≥ 1 día, así que el efecto recae en los fallos (FSRS los vuelve a vencer a los 10 minutos y, como los repasos van antes que las nuevas, volvían en la sesión siguiente) y en los padres vencidos por propagación. Se deja a propósito `AGAIN_DELAY` en 10 minutos: es lo que mantiene elegible a una fallida cuando no queda nada más. `planning.is_cooled` y `Planning.isCooled` + vectores portables (`selection_cases` con `now_unix` y `last_review_unix`).
+- **Orden de despliegue**: primero el APK nuevo y después el Core (un APK anterior rechaza `weighted-finish-v3` y `weighted-finish-v4`). Las versiones anteriores de la selección siguen disponibles con `SELECTION_VERSION` y no usan el grafo.
 
 ## Operar el grafo
 
@@ -85,7 +86,7 @@ El Worker necesita un perfil `generate` y `verify`; con Codex exige `allow_exter
 | `GRAPH_EXTERNAL_PARENTS` | true | Permite adoptar un stub con conocimiento general del LLM como último recurso. |
 | `VERIFY_FIX_ROUNDS` | 1 | Correcciones automáticas antes de retirar una pregunta. |
 | `GENERATION_NEIGHBOR_CHARS` | 1200 | Contexto contiguo (apartado anterior y siguiente) para extraer y verificar. |
-| `SELECTION_VERSION` | `weighted-finish-v3` | Algoritmo de selección que publica el Core. |
+| `SELECTION_VERSION` | `weighted-finish-v4` | Algoritmo de selección que publica el Core. |
 | `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_DIM` | `http://127.0.0.1:11435`, `google/embeddinggemma-2`, 768 | Servidor de embeddings. |
 | `EMBEDDING_BATCH`, `EMBEDDING_TIMEOUT_S` | 8, 30 | Fragmentos por petición al vectorizar en bloque; en CPU una petición con 32 ya tarda ~20 s. |
 

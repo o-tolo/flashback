@@ -1027,6 +1027,282 @@
         "7": 1
       },
       "selection_version": "weighted-finish-v3"
+    },
+    {
+      "groups": [
+        {
+          "id": 2,
+          "weight": 3
+        },
+        {
+          "id": 7,
+          "weight": 1
+        }
+      ],
+      "courses": [
+        {
+          "id": 11,
+          "review_group_id": 2
+        },
+        {
+          "id": 12,
+          "review_group_id": 2
+        },
+        {
+          "id": 21,
+          "review_group_id": 7
+        }
+      ],
+      "candidates": [
+        {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.1,
+          "due_unix": 100,
+          "last_review_unix": 740800
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "course_id": 12,
+          "is_new": false,
+          "retrievability": 0.9,
+          "due_unix": 50,
+          "last_review_unix": 740800
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000003",
+          "course_id": 21,
+          "is_new": false,
+          "retrievability": 0.98,
+          "due_unix": 10,
+          "last_review_unix": 996400
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000004",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.97,
+          "due_unix": 20,
+          "last_review_unix": 992800
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000005",
+          "course_id": 12,
+          "is_new": true,
+          "retrievability": null,
+          "due_unix": null,
+          "last_review_unix": null
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000006",
+          "course_id": 21,
+          "is_new": true,
+          "retrievability": null,
+          "due_unix": null,
+          "last_review_unix": null
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000007",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.99,
+          "due_unix": 5,
+          "last_review_unix": 928000
+        }
+      ],
+      "budget": 8,
+      "new_budget": 2,
+      "absolute_slot": 0,
+      "now_unix": 1000000,
+      "expected_question_ids": [
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002",
+        "00000000-0000-0000-0000-000000000005",
+        "00000000-0000-0000-0000-000000000006",
+        "00000000-0000-0000-0000-000000000007",
+        "00000000-0000-0000-0000-000000000004",
+        "00000000-0000-0000-0000-000000000003"
+      ],
+      "expected_group_quotas": {
+        "2": 5,
+        "7": 2
+      },
+      "selection_version": "weighted-finish-v4"
+    },
+    {
+      "groups": [
+        {
+          "id": 2,
+          "weight": 3
+        },
+        {
+          "id": 7,
+          "weight": 1
+        }
+      ],
+      "courses": [
+        {
+          "id": 11,
+          "review_group_id": 2
+        },
+        {
+          "id": 12,
+          "review_group_id": 2
+        },
+        {
+          "id": 21,
+          "review_group_id": 7
+        }
+      ],
+      "candidates": [
+        {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.1,
+          "due_unix": 100,
+          "last_review_unix": 740800
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "course_id": 12,
+          "is_new": false,
+          "retrievability": 0.9,
+          "due_unix": 50,
+          "last_review_unix": 740800
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000003",
+          "course_id": 21,
+          "is_new": false,
+          "retrievability": 0.98,
+          "due_unix": 10,
+          "last_review_unix": 996400
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000004",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.97,
+          "due_unix": 20,
+          "last_review_unix": 992800
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000005",
+          "course_id": 12,
+          "is_new": true,
+          "retrievability": null,
+          "due_unix": null,
+          "last_review_unix": null
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000006",
+          "course_id": 21,
+          "is_new": true,
+          "retrievability": null,
+          "due_unix": null,
+          "last_review_unix": null
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000007",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.99,
+          "due_unix": 5,
+          "last_review_unix": 928000
+        }
+      ],
+      "budget": 4,
+      "new_budget": 1,
+      "absolute_slot": 1,
+      "now_unix": 1000000,
+      "expected_question_ids": [
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002",
+        "00000000-0000-0000-0000-000000000006",
+        "00000000-0000-0000-0000-000000000007"
+      ],
+      "expected_group_quotas": {
+        "2": 3,
+        "7": 1
+      },
+      "selection_version": "weighted-finish-v4"
+    },
+    {
+      "groups": [
+        {
+          "id": 2,
+          "weight": 3
+        },
+        {
+          "id": 7,
+          "weight": 1
+        }
+      ],
+      "courses": [
+        {
+          "id": 11,
+          "review_group_id": 2
+        },
+        {
+          "id": 12,
+          "review_group_id": 2
+        },
+        {
+          "id": 21,
+          "review_group_id": 7
+        }
+      ],
+      "candidates": [
+        {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "course_id": 11,
+          "is_new": false,
+          "retrievability": 0.99,
+          "due_unix": 10,
+          "last_review_unix": 996400
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "course_id": 12,
+          "is_new": false,
+          "retrievability": 0.5,
+          "due_unix": 10,
+          "last_review_unix": 913600
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000003",
+          "course_id": 21,
+          "is_new": false,
+          "retrievability": 0.99,
+          "due_unix": 10,
+          "last_review_unix": 917200
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000004",
+          "course_id": 12,
+          "is_new": false,
+          "retrievability": 0.99,
+          "due_unix": 10,
+          "last_review_unix": 982000
+        }
+      ],
+      "budget": 10,
+      "new_budget": 10,
+      "absolute_slot": 0,
+      "now_unix": 1000000,
+      "expected_question_ids": [
+        "00000000-0000-0000-0000-000000000002",
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000004",
+        "00000000-0000-0000-0000-000000000003"
+      ],
+      "expected_group_quotas": {
+        "2": 3,
+        "7": 1
+      },
+      "selection_version": "weighted-finish-v4"
     }
   ],
   "gate_cases": [

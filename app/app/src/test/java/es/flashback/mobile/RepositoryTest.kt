@@ -402,6 +402,18 @@ class RepositoryTest {
         answerFirst(correct = true)
         assertTrue(child !in planIds() && parent !in planIds())  // el padre se repasó después del fallo: deja de estar vencido
     }
+    private fun recentFailureSpecs() = arrayOf(
+        graphState("review", due = now.minusSeconds(3000), lastReview = now.minusSeconds(3600), reps = 2, unlocked = now.minusSeconds(86400), lastCorrect = false) to { _: List<String> -> emptyList<String>() },
+        graphState("review", due = now.minusSeconds(86400), lastReview = now.minusSeconds(3 * 86400), reps = 3, unlocked = now.minusSeconds(9 * 86400), lastCorrect = true) to { _: List<String> -> emptyList<String>() },
+        graphState() to { _: List<String> -> emptyList<String>() })
+    @Test fun versionThreePutsAQuestionFailedAnHourAgoBeforeAnyNewOne() = runBlocking {
+        val (failed, due, fresh) = graph(SELECTION_V3, *recentFailureSpecs())
+        assertEquals(listOf(due, failed, fresh), planIds())  // lo vencido, aunque se haya repasado hace una hora, va antes que cualquier nueva
+    }
+    @Test fun versionFourSendsAQuestionFailedAnHourAgoAfterTheRestOfThePlan() = runBlocking {
+        val (failed, due, fresh) = graph(SELECTION_V4, *recentFailureSpecs())
+        assertEquals(listOf(due, fresh, failed), planIds())  // enfriada: solo rellena al final de la cola
+    }
     @Test fun olderSelectionVersionsIgnoreTheGraph() = runBlocking {
         val (parent, child) = graph(SELECTION_V2, graphState() to { _ -> emptyList() }, graphState() to { ids -> listOf(ids[0]) })
         assertEquals(setOf(parent, child), planIds().toSet())

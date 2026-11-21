@@ -9,6 +9,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.time.Duration
 import java.time.Instant
 import kotlin.random.Random
 
@@ -46,10 +47,25 @@ class DomainTest {
             val weights = c.getValue("groups").jsonArray.associate { it.jsonObject.getValue("id").jsonPrimitive.long to it.jsonObject.getValue("weight").jsonPrimitive.double }
             val candidates = c.getValue("candidates").jsonArray.map { value ->
                 val q = value.jsonObject; val course = q.getValue("course_id").jsonPrimitive.long
-                Candidate(q.getValue("id").jsonPrimitive.content, course, courses.getValue(course), q.getValue("is_new").jsonPrimitive.boolean, q["retrievability"]?.jsonPrimitive?.doubleOrNull, q["due_unix"]?.jsonPrimitive?.longOrNull?.let { Instant.ofEpochSecond(it).toString() })
+                Candidate(q.getValue("id").jsonPrimitive.content, course, courses.getValue(course), q.getValue("is_new").jsonPrimitive.boolean, q["retrievability"]?.jsonPrimitive?.doubleOrNull, q["due_unix"]?.jsonPrimitive?.longOrNull?.let { Instant.ofEpochSecond(it).toString() }, lastReview = q["last_review_unix"]?.jsonPrimitive?.longOrNull?.let { Instant.ofEpochSecond(it) })
             }
-            assertEquals(c.getValue("expected_question_ids").jsonArray.map { it.jsonPrimitive.content }, Planning.select(candidates, weights, c.getValue("budget").jsonPrimitive.int, c.getValue("new_budget").jsonPrimitive.long, c.getValue("absolute_slot").jsonPrimitive.content.toBigInteger(), selectionVersion = c.getValue("selection_version").jsonPrimitive.content).map { it.id })
+            assertEquals(c.getValue("expected_question_ids").jsonArray.map { it.jsonPrimitive.content }, Planning.select(candidates, weights, c.getValue("budget").jsonPrimitive.int, c.getValue("new_budget").jsonPrimitive.long, c.getValue("absolute_slot").jsonPrimitive.content.toBigInteger(), selectionVersion = c.getValue("selection_version").jsonPrimitive.content, now = c["now_unix"]?.jsonPrimitive?.longOrNull?.let { Instant.ofEpochSecond(it) }).map { it.id })
         }
+    }
+    @Test fun cooldownSendsRecentlyAnsweredQuestionsToTheEndOfTheQueue() {
+        val now = Instant.parse("2026-03-29T12:00:00Z")
+        fun q(id: String, fresh: Boolean, r: Double?, hoursAgo: Long?) = Candidate(id, 11, 2, fresh, r, if (fresh) null else "2026-03-29T00:00:00Z", lastReview = hoursAgo?.let { now.minus(Duration.ofHours(it)) })
+        val failed = q("a", false, .98, 1); val review = q("b", false, .8, 72); val fresh = q("c", true, null, null)
+        val weights = mapOf(2L to 1.0)
+        assertEquals(listOf("b", "a", "c"), Planning.select(listOf(failed, review, fresh), weights, 10, 10, BigInteger.ZERO, selectionVersion = SELECTION_V3).map { it.id })
+        assertEquals(listOf("b", "c", "a"), Planning.select(listOf(failed, review, fresh), weights, 10, 10, BigInteger.ZERO, selectionVersion = SELECTION_V4, now = now).map { it.id })
+        // Rellenan lo que queda del presupuesto, de la más antigua a la más reciente, sin gastar el cupo de nuevas.
+        val old = q("d", false, .99, 20); val recent = q("e", false, .99, 2)
+        assertEquals(listOf("b", "d", "e"), Planning.select(listOf(recent, old, review), weights, 3, 0, BigInteger.ZERO, selectionVersion = SELECTION_V4, now = now).map { it.id })
+        // Exactamente 24 h ya no está enfriada: compite por recuerdo.
+        val edge = q("f", false, .1, 24)
+        assertEquals(listOf("f", "b"), Planning.select(listOf(review, edge), weights, 2, 0, BigInteger.ZERO, selectionVersion = SELECTION_V4, now = now).map { it.id })
+        assertThrows(IllegalArgumentException::class.java) { Planning.select(listOf(failed), weights, 1, 1, BigInteger.ZERO, selectionVersion = SELECTION_V4) }
     }
     @Test fun canonicalGateVectors() {
         fixture("planning_v1.json").getValue("gate_cases").jsonArray.forEach { e ->
@@ -75,10 +91,11 @@ class DomainTest {
             full.copy(state = full.state.copy(unlocked_at = "no-date"))).forEach { assertThrows(ProtocolException::class.java) { it.validate() } }
         assertEquals("Estate atento: contradice otro apunte", Planning.attentionText("conflict"))
     }
-    @Test fun selectionVersionThreeIsAcceptedAndUnknownOnesAreRejected() {
+    @Test fun selectionVersionsThreeAndFourAreAcceptedAndUnknownOnesAreRejected() {
         val parameters = samplePages().first().parameters
         parameters.copy(selection_version = SELECTION_V3).validate()
-        assertThrows(ProtocolException::class.java) { parameters.copy(selection_version = "weighted-finish-v4").validate() }
+        parameters.copy(selection_version = SELECTION_V4).validate()
+        assertThrows(ProtocolException::class.java) { parameters.copy(selection_version = "weighted-finish-v5").validate() }
     }
     @Test fun idHashMatchesCoreReference() {
         // sha256 del UUID textual, calculado con hashlib en el Core.
