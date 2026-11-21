@@ -4,6 +4,12 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Mapa visual del grafo (2026-11-20, rama `feat/grafo-conceptos`)
+
+- **`/ui/graph/map`** (entrada «Mapa del grafo» del menú): lienzo con disposición por fuerzas (sin dependencias ni CDN; `ui/static/graph_map.js`). Cada punto es un concepto y cada línea un prerrequisito; relleno = tiene pregunta activa, anillo = no la tiene, trazo discontinuo = sin definir. Zoom con la rueda, arrastrar el fondo o los nodos, búsqueda por nombre o texto, filtro por asignatura, color por asignatura / tipo / estado de la pregunta y etiquetas según el zoom.
+- Al hacer clic en un concepto el panel lateral muestra su texto completo (`claim`), etiquetas, de qué depende, qué depende de él y el enlace a su pregunta; la lista lateral permite leer todos los conceptos sin usar el lienzo.
+- **`/ui/graph/map.json`** (`services/graph_map.py`): solo lectura, estados `active`, `stub` y `candidate`; las aristas `requires` van del prerrequisito al concepto que lo necesita. Pruebas en `tests/test_graph_map.py`.
+
 ## Ahorro de cuota de Codex: directorio fijo, caché del prompt y `gpt-6-luna` en generación (2026-11-20, rama `feat/grafo-conceptos`)
 
 - **Hallazgo**: el 55 % del gasto del grafo es verificación y cada llamada pesa ~13k tokens, casi todos prefijo fijo de Codex. El backend creaba un directorio temporal distinto por llamada, así que la caché del prompt nunca acertaba (`cached_input_tokens` = 0).
