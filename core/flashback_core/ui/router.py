@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
@@ -30,6 +30,7 @@ from ..services.course_purge import purge_course
 from ..services.journal import estimate_tokens, journal_text
 from ..services.paths import course_path
 from ..services.graph_health import graph_stats
+from ..services.graph_map import graph_map
 from ..services.quality import coverage_overview, flag_overview, quality_metrics, review_stats, reviewer_backend
 from ..services.stats import overview
 from . import labels
@@ -245,6 +246,16 @@ def stats(request: Request, session: Session = Depends(get_session)):
 @router.get("/graph")
 def graph_health(request: Request, session: Session = Depends(get_session)):
     return page(request, "graph.html", stats=graph_stats(session), percentage=percentage)
+
+
+@router.get("/graph/map")
+def graph_map_page(request: Request):
+    return page(request, "graph_map.html")
+
+
+@router.get("/graph/map.json")
+def graph_map_data(request: Request, session: Session = Depends(get_session)):
+    return JSONResponse(graph_map(session), headers={"Cache-Control": "no-store"})
 
 
 @router.get("/courses")

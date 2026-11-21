@@ -1,0 +1,27 @@
+{% extends "base.html" %}{% block title %}Mapa del grafo{% endblock %}{% block content %}
+<div class="page-head gmap-head"><div><p class="eyebrow">Conocimiento</p><h1>Mapa del grafo</h1></div><p class="lead">Cada punto es un concepto y cada línea un prerrequisito (el concepto que necesita a otro queda unido a él). Clic en un punto para leerlo; rueda para acercar, arrastra para moverte. Estadísticas en <a href="/ui/graph">Grafo</a>.</p></div>
+<div class="gmap" data-graph-map data-url="/ui/graph/map.json">
+  <div class="gmap-bar" role="search">
+    <label class="gmap-field"><span>Buscar</span><input type="search" data-gmap-search placeholder="nombre o texto del concepto" autocomplete="off"></label>
+    <label class="gmap-field"><span>Asignatura</span><select data-gmap-course><option value="">Todas</option></select></label>
+    <label class="gmap-field"><span>Color por</span><select data-gmap-color><option value="course">Asignatura</option><option value="type">Tipo de concepto</option><option value="question">Estado de la pregunta</option></select></label>
+    <label class="gmap-field"><span>Etiquetas</span><select data-gmap-labels><option value="auto">Según el zoom</option><option value="all">Todas</option><option value="none">Ninguna</option></select></label>
+    <label class="gmap-check"><input type="checkbox" data-gmap-stubs checked> Sin definir</label>
+    <label class="gmap-check"><input type="checkbox" data-gmap-candidates> Candidatos</label>
+    <label class="gmap-check"><input type="checkbox" data-gmap-orphans checked> Sin enlaces</label>
+    <button type="button" class="button secondary" data-gmap-fit>Ver todo</button>
+  </div>
+  <div class="gmap-body">
+    <div class="gmap-stage"><canvas data-gmap-canvas role="img" aria-label="Mapa de conceptos y prerrequisitos. Usa la lista de resultados o el panel para leer cada concepto."></canvas>
+      <p class="gmap-hint" data-gmap-hint>Cargando el grafo…</p>
+      <ul class="gmap-legend" data-gmap-legend aria-label="Leyenda"></ul></div>
+    <aside class="gmap-side" aria-live="polite">
+      <div data-gmap-detail><p class="empty">Selecciona un concepto del mapa o de la lista para leerlo aquí.</p></div>
+      <h2 class="gmap-list-title"><span data-gmap-count>Conceptos</span></h2>
+      <ul class="gmap-list" data-gmap-list></ul>
+    </aside>
+  </div>
+  <noscript><p class="alert">El mapa necesita JavaScript. Los conceptos se pueden revisar en <a href="/ui/graph">Grafo</a> y <a href="/ui/questions">Preguntas</a>.</p></noscript>
+</div>
+<script src="/ui/static/graph_map.js" defer></script>
+{% endblock %}
