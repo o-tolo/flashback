@@ -119,6 +119,37 @@ def _diagnostics(events, errors, limit=12, watch=None):
             f"registro={' | '.join(tail) or 'vacío'}")
 
 
+def cacheable_schema(schema):
+    """Esquema que se entrega a Codex: sin los identificadores propios de cada trabajo.
+
+    Codex inserta el esquema de salida antes del contenido del mensaje, así que un esquema distinto en cada llamada impide reutilizar la caché del prompt
+    (los ~12k tokens fijos). `fix_question`, `node_question`, `link_parents` y `adopt_stub` llevan en el esquema la lista de ids del lote
+    (`enum`) y el tamaño del lote (`maxItems`), de modo que cada trabajo es único: se midió 0-1 % de tokens cacheados frente a 68-80 % en los
+    trabajos con esquema fijo. Aquí los `enum` de identificadores pasan a «cadena no vacía» y se quita el `maxItems` de los arrays que los
+    contienen. El Worker sigue validando la salida con el esquema exacto del trabajo (los ids siguen siendo obligatorios y se comprueban allí).
+    """
+    def has_ids(node):
+        if isinstance(node, dict):
+            values = node.get("enum")
+            if isinstance(values, list) and values and all(isinstance(v, str) for v in values) and any(len(v) >= 16 for v in values):
+                return True
+            return any(has_ids(v) for v in node.values())
+        return isinstance(node, list) and any(has_ids(v) for v in node)
+
+    def convert(node):
+        if isinstance(node, list):
+            return [convert(v) for v in node]
+        if not isinstance(node, dict):
+            return node
+        if has_ids({"enum": node.get("enum")}):
+            return {"type": "string", "minLength": 1}
+        result = {k: convert(v) for k, v in node.items()}
+        if result.get("type") == "array" and "items" in node and has_ids(node["items"]):
+            result.pop("maxItems", None)
+        return result
+    return convert(schema)
+
+
 class CodexCLIBackend(LLMBackend):
     # Proveedor propio con el mismo inicio de sesión de ChatGPT, pero por HTTP/SSE en lugar de websocket.
     HTTP_PROVIDER = "flashback-chatgpt"
@@ -203,7 +234,7 @@ class CodexCLIBackend(LLMBackend):
         with tempfile.TemporaryDirectory(prefix="flashback-codex-") as directory:
             root = Path(directory)
             schema_path, output_path = root / "schema.json", root / "result.json"
-            schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+            schema_path.write_text(json.dumps(cacheable_schema(schema), ensure_ascii=False), encoding="utf-8")
             prompt = "\n\n".join(f"[{message['role']}]\n{message['content']}" for message in messages)
             command = [self.executable, "-a", "never", "exec", "--sandbox", "read-only", "--model", self.model,
                        *self._transport_args(),

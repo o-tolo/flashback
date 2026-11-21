@@ -70,6 +70,7 @@ class Worker:
         run = {"profile": job["profile"], "backend": "", "model": "", "prompt_id": "", "prompt_version": 0,
                "params": {}, "input_hash": hashlib.sha256(json.dumps(job["input"], sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest(),
                "tokens_in": 0, "tokens_out": 0, "duration_ms": 0, "attempt": job["attempt"], "started_at": started}
+        cached = [0]  # tokens servidos desde la caché del prompt (solo se registran en el log: el Core no los guarda)
 
         def is_cancelled():
             return cancelled.is_set() or self.shutdown.is_set() or lease_lost.is_set()
@@ -116,6 +117,7 @@ class Worker:
                 result = backend.chat(messages, job["output_schema"], params, enable_thinking, update, is_cancelled)
                 run["tokens_in"] += result.tokens_in
                 run["tokens_out"] += result.tokens_out
+                cached[0] += result.tokens_cached
                 if is_cancelled():
                     raise Cancelled()
                 if result.finish_reason == "length":
@@ -168,8 +170,8 @@ class Worker:
         finally:
             stop_heartbeat.set()
             thread.join(timeout=1)
-            logging.info("%s job_id=%s type=%s duration_ms=%s tokens=%s", outcome, job_id, kind,
-                         int((time.monotonic() - start) * 1000), run["tokens_out"])
+            logging.info("%s job_id=%s type=%s duration_ms=%s tokens=%s tokens_in=%s cached=%s", outcome, job_id, kind,
+                         int((time.monotonic() - start) * 1000), run["tokens_out"], run["tokens_in"], cached[0])
 
     def _fail(self, job_id, kind, message, retryable, run, start):
         run["duration_ms"] = int((time.monotonic() - start) * 1000)
