@@ -48,7 +48,7 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
         db.withTransaction {
             if (changed && identityChoice == "new") {
                 require(store.outbox().none { it.serverId == old.serverId } && store.flags().none { it.sentAt == null }) { "Hay respuestas pendientes o conflictos. Exporta y resuélvelos antes de cambiar de Core." }
-                store.clearRecords(); store.provisionalStates().forEach { store.deleteProvisional(it.questionId) }; store.flags().forEach { store.deleteFlag(it.id) }; listOf("replica", "bootstrap", "overview", "streak", "syncControl").forEach { store.deleteMeta(it) }
+                store.clearRecords(); store.provisionalStates().forEach { store.deleteProvisional(it.questionId) }; store.provisionalProgress().forEach { store.deleteProgress(it.questionId) }; store.flags().forEach { store.deleteFlag(it.id) }; listOf("replica", "bootstrap", "overview", "streak", "syncControl").forEach { store.deleteMeta(it) }
             }
             putMeta("binding", id)
         }
@@ -93,25 +93,32 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
         val history = store.archives().filter { it.serverId == meta.serverId }
         val canSchedule = meta.parameters.offline_rescheduling && meta.parameters.scheduler_version == FSRS_VERSION
         val provisional = store.provisionalStates().associateBy { it.questionId }
+        val progress = store.provisionalProgress().associateBy { it.questionId }
         val blocked = store.flags().filter { it.kind == "wrong" }.map { it.questionId }.toMutableSet()
         if (!canSchedule) blocked += pending.map { it.questionId } + history.filter { it.reconciledAt == null }.map { it.questionId }
         store.sessions().filter { it.serverId == meta.serverId && it.state != "completed" }.forEach { row -> decode<ReviewSession>(row.json).items.filter { it.skipped == null }.forEach { blocked += it.question.id } }
         var invalid = 0
-        val candidates = records.mapNotNull { row ->
-            if (row.entity != "question" || row.deleted || row.id in blocked) return@mapNotNull null
-            val original = decode<Question>(row.json!!)
-            val local = provisional[row.id]
-            val q = if (local != null) original.copy(state = QuestionState(local.stability, local.difficulty, local.due, local.state, local.reps, local.lapses, local.lastReview)) else original
+        // Estado efectivo de cada pregunta: el del Core con lo contestado sin sincronizar encima (FSRS y desbloqueo provisionales).
+        val live = records.filter { it.entity == "question" && !it.deleted }.associate { it.id to (it to effectiveQuestion(decode<Question>(it.json!!), provisional[it.id], progress[it.id])) }
+        // v3: bloqueo por prerrequisitos y propagación del fallo, sobre TODAS las preguntas publicadas (no solo las de las asignaturas elegidas).
+        val v3 = meta.parameters.selection_version in GRAPH_SELECTIONS
+        val gates = if (v3) live.values.map { it.second }.filter { Mcq.valid(it, meta.parameters.distractors_shown) }.associate { it.id to gateOf(it) } else emptyMap()
+        val locked = Planning.blockedNew(gates); val propagated = Planning.failureDue(gates)
+        val candidates = live.values.mapNotNull { (row, q) ->
+            if (row.id in blocked) return@mapNotNull null
             val course = eligible[q.course_id] ?: return@mapNotNull null
             if (!Mcq.valid(q, meta.parameters.distractors_shown)) { invalid++; return@mapNotNull null }
-            val state = q.state; val fresh = state.state == "new" && state.reps == 0L && state.last_review == null
-            if (state.due?.let { instant(it) > now } == true || (!fresh && state.due == null)) return@mapNotNull null
+            val state = q.state; val fresh = isNewState(state)
+            if (row.id in locked) return@mapNotNull null
+            // Un padre vencido por propagación del fallo es elegible aunque su due sea futuro; una nueva con due futuro no.
+            if (state.due?.let { instant(it) > now } == true && (fresh || row.id !in propagated)) return@mapNotNull null
+            if (!fresh && state.due == null) return@mapNotNull null
             val elapsed = state.last_review?.let { Duration.between(instant(it), now).toMillis().coerceAtLeast(0) / 86400000.0 } ?: 0.0
             Candidate(q.id, q.course_id, course.review_group_id, fresh, if (fresh) null else Planning.retrievability(state.stability, elapsed), state.due,
-                SessionItem(q, row.revision, course.name, groups[course.review_group_id]?.name ?: "", course.review_group_id, emptyList(), isNew = fresh))
+                SessionItem(q, row.revision, course.name, groups[course.review_group_id]?.name ?: "", course.review_group_id, emptyList(), isNew = fresh), state.last_review?.let { instant(it) })
         }
         val usage = effectiveUsage(meta, pending, history, now)
-        val selected = Planning.select(candidates, groups.mapValues { it.value.weight }, minOf(criteria.limit.coerceIn(1,500).toLong(), usage.dailyRemaining).toInt(), usage.newRemaining, (Planning.ordinal(usage.today) + usage.reviews).toBigInteger(), exactWeights, meta.parameters.selection_version)
+        val selected = Planning.select(candidates, groups.mapValues { it.value.weight }, minOf(criteria.limit.coerceIn(1,500).toLong(), usage.dailyRemaining).toInt(), usage.newRemaining, (Planning.ordinal(usage.today) + usage.reviews).toBigInteger(), exactWeights, meta.parameters.selection_version, now)
         return Plan(selected.map { it.item!!.copy(options = Mcq.options(it.item.question, meta.parameters.distractors_shown)) }, usage, invalid, selected.count { !it.isNew }, selected.count { it.isNew })
     }
     suspend fun createSession(criteria: Criteria, now: Instant = Instant.now()): ReviewSession = db.withTransaction {
@@ -136,6 +143,10 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
         require(store.record(meta.activeGeneration, "question", item.question.id)?.deleted == false) { "Esta pregunta se ha retirado. Su respuesta no se ha guardado; continúa con la siguiente." }
         val payload = ReviewPayload(UUID.randomUUID().toString(), item.question.id, selected == item.correctOptionId, maxOf(item.elapsedMs, elapsedMs).coerceIn(0,86400000), now.toString())
         store.insertEntry(OutboxRow(payload.id, session.serverId, session.id, payload.question_id, wire.encodeToString(payload), payload.reviewed_at, item.isNew))
+        // Desbloqueo local inmediato (GRAFO.md §8.3): un acierto habilita a los hijos en la siguiente planificación, sin conexión ni FSRS.
+        val canonical = decode<Question>(store.record(meta.activeGeneration, "question", item.question.id)!!.json!!).state
+        val unlocked = listOfNotNull(canonical.unlocked_at, store.progress(item.question.id)?.unlockedAt).minByOrNull { instant(it) } ?: if (payload.correct) payload.reviewed_at else null
+        store.putProgress(ProgressRow(item.question.id, unlocked, payload.correct, payload.reviewed_at, payload.id))
         if (meta.parameters.offline_rescheduling && meta.parameters.scheduler_version == FSRS_VERSION) {
             val local = store.provisional(item.question.id)
             val source = decode<Question>(store.record(meta.activeGeneration, "question", item.question.id)!!.json!!).state
@@ -179,6 +190,24 @@ class Repository(val db: FlashbackDatabase, val preferences: Preferences, val va
         }
         if (items != session.items) saveSession(session.copy(items = items))
     }
+}
+
+/** Una pregunta nueva no tiene repasos: state=new, reps=0 y sin last_review (la misma regla del Core). */
+fun isNewState(state: QuestionState) = state.state == "new" && state.reps == 0L && state.last_review == null
+fun gateOf(q: Question) = Gate(q.id, isNewState(q.state), q.state.last_review?.let(::instant), q.state.unlocked_at != null, q.state.last_correct, q.prerequisite_question_ids)
+/**
+ * La pregunta del Core con lo contestado sin sincronizar encima: el FSRS provisional y el desbloqueo local. El desbloqueo es el mínimo de ambos
+ * (monótono); el último resultado y el último repaso son los locales si son posteriores al del Core.
+ */
+fun effectiveQuestion(original: Question, fsrs: ProvisionalRow?, progress: ProgressRow?): Question {
+    var state = original.state
+    if (fsrs != null) state = state.copy(stability = fsrs.stability, difficulty = fsrs.difficulty, due = fsrs.due, state = fsrs.state, reps = fsrs.reps, lapses = fsrs.lapses, last_review = fsrs.lastReview)
+    if (progress != null) {
+        val newer = state.last_review?.let { instant(it) <= instant(progress.lastAnswerAt) } != false
+        state = state.copy(unlocked_at = listOfNotNull(state.unlocked_at, progress.unlockedAt).minByOrNull { instant(it) },
+            last_correct = if (newer) progress.lastCorrect else state.last_correct, last_review = if (newer) progress.lastAnswerAt else state.last_review)
+    }
+    return original.copy(state = state)
 }
 
 fun effectiveUsage(meta: ReplicaMeta, pending: List<OutboxRow>, history: List<ArchiveRow>, now: Instant): Usage {

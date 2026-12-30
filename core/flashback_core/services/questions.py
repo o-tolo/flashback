@@ -107,5 +107,7 @@ def repair_question_states(session: Session, scheduler: Scheduler,
         from .replay import replay_question
         state = replay_question(session, question.id, scheduler)
         question.state = QuestionState(**vars(state))
+        from .replay import logs_for, unlock_progress
+        question.state.unlocked_at, question.state.last_correct = unlock_progress(logs_for(session, question.id))
     session.flush()
     return len(missing)

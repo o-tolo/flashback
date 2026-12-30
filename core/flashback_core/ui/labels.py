@@ -3,6 +3,12 @@
 Los identificadores internos (estados, tipos de trabajo, reglas de lint) se conservan en la base
 de datos y en la API; aquí solo se traducen para quien usa la pantalla.
 """
+import hashlib
+from pathlib import Path
+
+## @brief Huella corta del CSS y el JS propios: se añade como `?v=` a sus URL para que el navegador no use una copia vieja tras una actualización.
+ASSET_VERSION = hashlib.sha256(b"".join((Path(__file__).parent / "static" / name).read_bytes()
+                                        for name in ("app.css", "app.js", "graph_map.js", "htmx.min.js"))).hexdigest()[:10]
 
 LINT_STATUS = {"ok": "Correcto", "warn": "Con avisos", "error": "Con errores"}
 LINT_HELP = {
@@ -40,6 +46,9 @@ JOB_TYPE = {
     "build_inventory": "Constructor · inventario", "build_outline": "Constructor · esquema",
     "build_refs": "Constructor · referencias", "build_section": "Constructor · redacción",
     "build_integrate": "Constructor · integración", "build_fix": "Constructor · reparación",
+    "extract_nodes": "Grafo · extraer conceptos", "judge_nodes": "Grafo · comparar conceptos parecidos",
+    "verify_nodes": "Grafo · verificar conceptos", "adopt_stub": "Grafo · definir conceptos citados",
+    "link_parents": "Grafo · enlazar con lo que requiere", "node_question": "Grafo · pregunta de un concepto",
 }
 JOB_TYPE_HELP = {
     "generate_questions": "La IA lee un fragmento del apunte y propone preguntas tipo test.",
@@ -48,6 +57,32 @@ JOB_TYPE_HELP = {
     "improve_explanation": "La IA reescribe la explicación de una pregunta para que enseñe y no solo repita la respuesta.",
     "verify_flagged": "Revisa las preguntas que tú has marcado como erróneas.",
     "journal_compact": "Resume las notas internas que la IA guarda sobre la asignatura.",
+    "extract_nodes": "La IA lee un fragmento y extrae los conceptos que merecen una pregunta, con su cita literal.",
+    "judge_nodes": "Decide si un concepto nuevo es el mismo que otro parecido, un detalle suyo o algo distinto.",
+    "verify_nodes": "Comprueba que cada concepto dice lo que el apunte dice antes de darlo por bueno.",
+    "adopt_stub": "Escribe la definición de un concepto que otros mencionan y ningún fragmento define.",
+    "link_parents": "Decide de qué concepto depende cada uno que quedó sin prerrequisito.",
+    "node_question": "La IA redacta la pregunta tipo test de un concepto.",
+}
+
+# Etiquetas de la página del grafo, por grupo; un valor desconocido se muestra tal cual.
+GRAPH_LABELS = {
+    "status": {"candidate": "Candidato", "active": "Activo", "stub": "Sin definir (stub)", "duplicate": "Duplicado",
+               "rejected": "Rechazado", "suspended": "Suspendido"},
+    "provenance": {"text": "Con cita del apunte", "inferred": "Deducido de sus hijos", "external": "Conocimiento general"},
+    "semantic": {"definition": "Definición", "property": "Propiedad", "procedure": "Procedimiento", "comparison": "Comparación",
+                 "formula": "Fórmula", "fact": "Dato puntual"},
+    "verdict": {"same": "Es el mismo", "distinct": "Distinto (relacionado)", "detail_of": "Detalle de otro", "parent_of": "Es el concepto general de otro",
+                "contradicts": "Contradice a otro"},
+    "reason": {"exact": "Mismo texto", "judge": "El juez dijo «es el mismo»", "filled_stub": "Rellenó un concepto sin definir",
+               "quote_not_in_source": "La cita no está en el apunte", "unsupported": "No respaldado por el apunte",
+               "not_self_contained": "No se entiende solo", "multiple_ideas": "Varias ideas", "trivia": "Trivial", "wrong_type": "Tipo erróneo"},
+    "adoption": {"pending": "Pendiente", "queued": "En cola", "verifying": "Verificando", "none": "Sin definición posible",
+                 "failed": "Rechazada al verificar", "done": "Hecha"},
+    "edge": {"requires": "Requiere (bloquea)", "related": "Relacionado", "contradicts": "Contradice"},
+    "attention": {"inferred": "Deducido", "external": "Conocimiento general", "conflict": "En conflicto"},
+    "kind": {**{k: v for k, v in JOB_TYPE.items() if k in ("extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "link_parents", "node_question")},
+             "verify_questions": "Verificar preguntas", "fix_question": "Corregir preguntas"},
 }
 
 JOB_STATUS = {"pending": "En espera", "claimed": "En curso", "done": "Hecho", "failed": "Fallido", "cancelled": "Cancelado"}
@@ -63,6 +98,7 @@ QUESTION_STATUS_HELP = {
     "suspended": "Oculta temporalmente porque su fragmento ha cambiado.",
     "retired": "Descartada de forma definitiva.",
 }
+GRAPH_LABELS["qstatus"] = QUESTION_STATUS
 ORIGIN = {"generated": "Generada por IA", "manual": "Escrita a mano"}
 
 GATE_MODE = {"paused": "Pausada", "run_n": "Ejecutar un número de trabajos", "drain": "Procesar toda la cola",
@@ -110,7 +146,9 @@ def install(env):
     f["role"] = lambda v: SOURCE_ROLE.get(v, v)
     f["verdict"] = lambda v: VERDICT.get(v, v)
     f["basename"] = lambda v: (v or "").rsplit("/", 1)[-1]
+    f["graph_label"] = lambda v, group: GRAPH_LABELS.get(group, {}).get(v, v)
     env.globals.update(
+        asset_v=ASSET_VERSION,
         job_status_label=job_status_label, job_status_class=job_status_class,
         QUESTION_STATUS=QUESTION_STATUS, QUESTION_STATUS_CLASS=QUESTION_STATUS_CLASS,
         QUESTION_STATUS_HELP=QUESTION_STATUS_HELP, LINT_HELP=LINT_HELP, LINT_RULES=LINT_RULES,

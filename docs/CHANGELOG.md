@@ -4,6 +4,224 @@ Una entrada por hito ejecutado (las nuevas arriba). Cada entrada lista las
 decisiones tomadas, los elementos *Propuesto* convertidos en *Decidido* por la
 ejecución y las dependencias nuevas con su justificación.
 
+## Mapa del grafo: niveles, estado de estudio y filtros explicados (2026-11-21, rama `feat/grafo-conceptos`)
+
+- **Niveles de jerarquía** (`services/graph_map.hierarchy_levels`): nivel 0 = fundamentos; cada concepto está un nivel por debajo del más profundo de sus prerrequisitos (tolera ciclos). Nueva disposición «Por niveles» (por defecto): una franja por nivel con su cabecera, ordenada por asignatura y por el baricentro de los vecinos; «Libre» conserva la de fuerzas.
+- **Estado de estudio** por concepto (`study`, a partir de la pregunta activa y `question_states`): desbloqueado, aprendiendo (contestado y nunca acertado), listo para estrenar, bloqueado por un prerrequisito (misma regla que `planning.blocked_new`) o sin pregunta activa, con repasos, fallos, última respuesta y fechas.
+- Filtros: «Qué has estudiado» (también repasados y última respuesta fallada), rango de niveles, «Atenuar en vez de ocultar», cadena completa de prerrequisitos y dependientes al seleccionar. Color por estado de estudio o por nivel. Recorrido con el teclado (↑ prerrequisito, ↓ dependiente, ←/→ mismo nivel).
+- **Claridad**: panel lateral con pestañas Concepto / Filtros / Lista; cada filtro lleva su explicación, la leyenda indica el modo de color y una línea de estado resume los filtros activos y cuántos conceptos se ven. Botón «Restablecer». Por defecto se muestra una asignatura y se ocultan los conceptos sin enlaces.
+- **Caché**: el CSS y el JS propios se sirven con `?v=<huella>` (`labels.ASSET_VERSION`); tras actualizar el Core el navegador usaba el JS anterior con el HTML nuevo, y los filtros nuevos no hacían nada.
+
+## Selección `weighted-finish-v4`: no repetir lo respondido hace menos de 24 h (2026-11-21, rama `feat/grafo-conceptos`)
+
+- **Problema**: al contestar 20 preguntas y pedir otras 20 una hora después se repetían preguntas. Un acierto ya se programa a ≥ 1 día, pero un fallo vence a los 10 minutos (`AGAIN_DELAY`) y la fase de repasos va entera antes que la de nuevas, de modo que lo fallado volvía antes que cualquier pregunta nueva (no por recuerdo bajo: repasada hace una hora tiene recuerdo ~0,98). Eso es repetición, no repetición espaciada.
+- **Cambio** (solo la selección; FSRS, historial y feed no cambian): tercera fase de *enfriadas*. Una pregunta no nueva con `last_review` de hace menos de 24 h (`COOLDOWN`, ventana deslizante) no compite con los repasos ni con las nuevas y solo rellena el presupuesto que quede, de la repasada hace más tiempo a la más reciente dentro de cada grupo; no gasta el cupo de nuevas. Si no hay nada más, sale: se reordena la cola, no se excluye. Los padres vencidos por propagación del fallo también se enfrían. `AGAIN_DELAY` se mantiene en 10 minutos para que una fallida siga siendo elegible como relleno.
+- Core (`planning.is_cooled`, `select_candidates(..., now)`) y app (`Planning.isCooled`, `Planning.select(..., now)`) con vectores portables nuevos (`selection_cases` con `now_unix` y `last_review_unix`). `SELECTION_VERSION` pasa a `weighted-finish-v4` por defecto; v1–v3 siguen disponibles. Un APK anterior rechaza v4: **instalar primero el APK y después el Core**.
+- Pruebas: `tests/test_cooldown.py`, vectores en `test_daily_plan.py`, `DomainTest` y `RepositoryTest`.
+
+## Mapa visual del grafo (2026-11-20, rama `feat/grafo-conceptos`)
+
+- **`/ui/graph/map`** (entrada «Mapa del grafo» del menú): lienzo con disposición por fuerzas (sin dependencias ni CDN; `ui/static/graph_map.js`). Cada punto es un concepto y cada línea un prerrequisito; relleno = tiene pregunta activa, anillo = no la tiene, trazo discontinuo = sin definir. Zoom con la rueda, arrastrar el fondo o los nodos, búsqueda por nombre o texto, filtro por asignatura, color por asignatura / tipo / estado de la pregunta y etiquetas según el zoom.
+- Al hacer clic en un concepto el panel lateral muestra su texto completo (`claim`), etiquetas, de qué depende, qué depende de él y el enlace a su pregunta; la lista lateral permite leer todos los conceptos sin usar el lienzo.
+- **`/ui/graph/map.json`** (`services/graph_map.py`): solo lectura, estados `active`, `stub` y `candidate`; las aristas `requires` van del prerrequisito al concepto que lo necesita. Pruebas en `tests/test_graph_map.py`.
+
+## Ahorro de cuota de Codex: directorio fijo, caché del prompt y `gpt-6-luna` en generación (2026-11-20, rama `feat/grafo-conceptos`)
+
+- **Hallazgo**: el 55 % del gasto del grafo es verificación y cada llamada pesa ~13k tokens, casi todos prefijo fijo de Codex. El backend creaba un directorio temporal distinto por llamada, así que la caché del prompt nunca acertaba (`cached_input_tokens` = 0).
+- **`CodexCLIBackend`**: trabaja en un directorio fijo (`~/.cache/flashback/codex-cwd`; `workdir: random` para el comportamiento anterior). `ChatResult` incorpora `tokens_cached` y `tokens_reasoning`. Pendiente: guardarlos en `generation_runs` (hoy el Core solo guarda `tokens_in/out` y sobrestima el gasto).
+- **Perfil `generate` con `gpt-6-luna` medium** (config local; `verify` sigue en `gpt-6.1-terra` xhigh, fijo). A/B con juez terra xhigh: `node_question` 83 % `ok` (luna-medium) frente a 69 % (terra-medium), diferencia no significativa; `extract_nodes` 98 % en ambos, aunque luna extrae algo menos de nodos. Sin probar: `fix_question`, `adopt_stub`, `link_parents` (todas se verifican después).
+- **`usage_limit_wait`**: al agotarse la cuota el Worker espera hasta la hora indicada por Codex (pausa por perfil) y reanuda solo.
+- **`flashback-core doctor`**: arreglo del error HTTP al consultar el Core (`cli.py`) y prueba en `test_pending_embeddings.py`.
+- Benchmark (fuera del repo): `flashback-benchmark/`.
+
+## Preparación del despliegue del grafo: embeddings como servicio y vectorización por lotes (2026-11-16, rama `feat/grafo-conceptos`)
+
+- **Hallazgo**: en las dos pruebas del Capítulo 3 los 518 fragmentos no tenían vector. Tras `reindex-embeddings` los fragmentos solo se vectorizaban al reingerir el documento, en una única petición con
+  todos sus fragmentos; con `google/embeddinggemma-2` en CPU (~2 fragmentos/s; 96 fragmentos tardan ~50 s) eso supera `EMBEDDING_TIMEOUT_S` (30 s), el cliente devuelve «sin vector» y quedan pendientes para
+  siempre. Consecuencia: `link_parents` recuperó los chunks candidatos solo con BM25 y encabezado, no con la recuperación híbrida de la que se midió el 69 %. Los nodos sí tenían vector (se vectorizan en
+  lotes pequeños en el pipeline).
+- **`pending_embeddings.retry_chunks`** y **`flashback-core reindex-embeddings --embed`**: vectorizan los fragmentos vigentes en peticiones de `EMBEDDING_BATCH` (8) y las preguntas pendientes, con una escritura corta por lote
+  y avisando si el servicio no responde. No cambia la ingesta ni el reintento de preguntas existentes.
+- **`graph reset-questions --course <slug>`**: borra solo las preguntas (con su estado, historial, marcas y vectores) de una asignatura; sin la opción sigue borrando las de todas. En la BD real de Flashback el borrado global eliminaría
+  728 preguntas activas de 4 asignaturas y 208 repasos, de los que `ia` solo aporta 102 y 81.
+- **`deploy/systemd/flashback-embeddings.service`**: plantilla de la unidad de usuario del servidor de embeddings (CPU, `127.0.0.1:11435`, `HF_HUB_OFFLINE=1`).
+
+## Grafo G9: salud del grafo, UI, CLI y cierre de la documentación (2026-11-16, rama `feat/grafo-conceptos`)
+
+Cierra el plan de `GRAFO.md` (G2–G9). Código y pruebas de la etapa anterior sin cambios de comportamiento; esta añade medición y documentación.
+
+- **`services/graph_health.py`** (`graph_stats`, sustituye al antiguo de `nodes.py`): solo SQL más un recorrido en memoria para la profundidad. Nodos por estado y stubs
+  pendientes por situación de su adopción; procedencia y proporción de «estate atento»; veredictos del juez; descartes por motivo; forma (hojas, nodos con hijos, concentradores de 4 o más
+  dependientes, profundidad media y máxima, nodos por fragmento, raíces con y sin `subjects` y cuántas no son definiciones); tipos semánticos y proporción de `fact`;
+  una o varias fuentes; aristas y cuántas decidió `link_parents`; preguntas (por estado, nodos sin pregunta activa y con la retirada, **atascadas**, nuevas y **bloqueadas**,
+  desbloqueadas, con prerrequisitos y con etiqueta); trabajos abiertos o fallidos y tokens por tipo de trabajo y por fuente. El coste y los trabajos abiertos cuentan desde el primer nodo
+  (un `fix_question` fallido anterior al grafo no avisa).
+- **CLI** `flashback-core graph stats` (JSON), **`GET /admin/graph`** (rol `admin`) y **página `/ui/graph`** de solo lectura con avisos (preguntas atascadas, trabajos fallidos, conceptos sin
+  padre que no son definiciones, definiciones pendientes). Entrada «Grafo» en la navegación y en el glosario de la ayuda.
+- **Etiquetas de la UI** para los trabajos del grafo (`extract_nodes`, `judge_nodes`, `verify_nodes`, `adopt_stub`, `link_parents`, `node_question`), que la cola mostraba sin traducir.
+- **`verification.waiting_questions`**: la selección de preguntas atascadas, ahora compartida por la red de seguridad (`flush_waiting_questions`) y por la métrica.
+- **Documentación**: `docs/GRAFO.md` pasa de plan a documentación de estado (modelo, pipeline, prompts, bloqueo y selección v3, operación, ajustes, límites conocidos); `docs/VERIFY.md` recoge los
+  contratos de los trabajos que verifican o corrigen y la salud del grafo; `docs/UI.md`, `docs/INSTALL.md` (orden de despliegue y migraciones) y `CLAUDE.md`.
+- Con los datos del Capítulo 3 (copia de la BD): 43 nodos, 42 preguntas con 26 bloqueadas al empezar, 4 raíces que no son definiciones, 83 llamadas y 1 219 300 tokens de entrada, las mismas cifras que el informe de esa prueba.
+
+## Grafo G8: app Android con `weighted-finish-v3`, desbloqueo local y etiqueta «estate atento» (2026-11-16, rama `feat/grafo-conceptos`)
+
+**Orden de despliegue:** instalar primero este APK y después actualizar el Core a G7 (`selection_version` por defecto `weighted-finish-v3`); un APK
+anterior rechaza v3 con `ProtocolException` y conserva su réplica y sus respuestas.
+
+- **Protocolo**: `Question.prerequisite_question_ids` y `attention`, `QuestionState.unlocked_at` y `last_correct`, todos con valor por defecto (una réplica
+  guardada antes de G8 sigue decodificando). `validate()` rechaza una etiqueta desconocida, un id repetido, uno que no sea UUID y una pregunta que dependa
+  de sí misma. `Parameters.validate` acepta `weighted-finish-v3`.
+- **Room 3 → 4** (`MIGRATION_3_4`): tabla `provisional_progress(question_id, unlocked_at, last_correct, last_answer_at, applied_through_log_id)`. Es el estado
+  provisional del desbloqueo, independiente del FSRS provisional: funciona aunque `offline_rescheduling` sea falso. Se escribe en `Repository.answer` y se
+  borra cuando el Core confirma la respuesta (`SyncCoordinator.reconcile`) o al cambiar de Core.
+- **Selección v3** (`Planning.blockedNew`, `Planning.failureDue`, `Repository.planInTransaction`): mismas reglas y mismos vectores portables que el Core
+  (`gate_cases` de `planning_v1.json`). Se calculan sobre todas las preguntas del catálogo, no solo las de las asignaturas elegidas. El estado efectivo de una
+  pregunta (`effectiveQuestion`) es el del Core con lo contestado sin sincronizar encima: el desbloqueo es el mínimo de ambos (monótono) y el último
+  resultado y repaso son los locales si son posteriores. El desbloqueo local es inmediato en la **siguiente planificación** (una sesión ya creada no cambia sus
+  preguntas); sin conexión, un acierto en el padre habilita a los hijos al crear la siguiente sesión.
+- **Etiqueta «estate atento»** en la pantalla de estudio cuando `attention` no es nulo (`Planning.attentionText`).
+- **Tests**: 53 unitarios en verde (los nuevos: vectores de bloqueo y propagación, campos opcionales y su validación, v3 aceptada, `effectiveQuestion`, y en
+  `RepositoryTest` el desbloqueo sin conexión, un fallo que no desbloquea, la monotonía, el prerrequisito ausente, la propagación del fallo y que v2 ignore el
+  grafo), `MigrationTest` 1→4, `lintDebug`, `assembleDebug`, `assembleDebugAndroidTest` y `RealCoreTest` contra el Core de este repositorio. **No se han
+  ejecutado** los tests instrumentados (`connectedDebugAndroidTest`): no hay dispositivo.
+
+## Grafo G7: bloqueo por prerrequisitos y selección `weighted-finish-v3` en el Core (2026-11-16, rama `feat/grafo-conceptos`)
+
+Plan en `GRAFO.md` §8. Core solamente; la app (G8) debe instalarse **antes** de actualizar el Core: un APK anterior rechaza `weighted-finish-v3`
+con `ProtocolException`. Cambiar `selection_version` cambia la huella de parámetros y los móviles hacen un bootstrap nuevo.
+
+- **Migración `0010`**: `questions.prerequisites` (JSON) y `questions.attention`; rellena `question_states.unlocked_at` y `last_correct` desde
+  `review_logs`; instala `sync_schema_v2` (los triggers de `questions` y `question_states` publican los campos nuevos; v1 sigue congelado) y
+  vuelve a capturar las preguntas en el feed.
+- **Desbloqueo desde el historial** (`replay.apply_progress`, usado por reseñas, `repair_question_states` y el CLI): `unlocked_at` es el primer acierto
+  por fecha de respuesta (monótono; una respuesta antigua que llega tarde lo adelanta) y `last_correct` el resultado de la última.
+- **Prerrequisitos efectivos** (`services/prerequisites.py`): aplana los padres sin pregunta activa (transparencia, §8.2) y deriva `attention` del nodo
+  (`inferred`/`external`/`conflict`). Se recalcula solo antes de cada commit que toque nodos, aristas o preguntas de nodo (gancho de sesión) y
+  escribe únicamente lo que cambia, de modo que los triggers publican una revisión nueva de la pregunta afectada. `graph refresh` lo fuerza.
+- **Feed**: `QuestionDTO.prerequisite_question_ids` y `attention`; `StateDTO.unlocked_at` y `last_correct` (con valor por defecto: los snapshots
+  anteriores siguen validando).
+- **`weighted-finish-v3`** (ahora por defecto; v1 y v2 siguen disponibles): excluye las preguntas *nuevas* con algún prerrequisito sin acertar y hace
+  elegible un padre inmediato cuyo hijo falló si el padre no se repasó después (sin tocar FSRS ni ordenar por impacto). El bloqueo y la
+  propagación son funciones puras (`planning.blocked_new`, `planning.failure_due`) con vectores portables en `planning_v1.json` (`gate_cases`) que
+  la app reproduce igual. Decisión de implementación: un prerrequisito que no está en las preguntas publicadas no bloquea; a igualdad de instante el
+  padre cuenta como repasado.
+
+## Grafo: plural en `entity_key`, adopción y re-verificación por lotes, preguntas que se quedaban sin verificar (2026-11-16, rama `feat/grafo-conceptos`)
+
+Ajustes tras revisar el Capítulo 3 de `ia`. Sin reprocesar todavía; las pruebas no han lanzado trabajos al backend.
+
+- **Singular/plural en `entity_key`** (determinista, sin tokens): «Sistema experto» = «Sistemas expertos», «Red neuronal» = «Redes neuronales»,
+  «Índice» = «Índices», «Animal» = «Animais». Quita la «-s» y la «-e» final de cada palabra de 4 letras o más (también al singular, por eso
+  «agente»/«agentes» coinciden), con excepciones para «-sis», «-us», días de la semana y las «-ces» de singular en «-z» (matriz). Las siglas y los
+  símbolos (`DES`, `A*`, `C++`) no cambian. Afecta a toda resolución de nombres (sujetos, `requires`, stubs, alias, sección de adopción y nodos con
+  el mismo nombre, que van siempre al juez). Es una clave en memoria: no hay migración. Límite conocido: «interfaces» no coincide con «interfaz».
+  No se toca `NODE_JUDGE_THRESHOLD` ni se evitan los falsos prerrequisitos entre conceptos hermanos (decisión: se toleran).
+- **Corrección de un fallo previo**: `same_name` del borrador compartía la lista con el índice de nombres y acababa conteniendo al propio
+  nodo, que se juzgaba contra sí mismo cuando ya existía otro con su mismo nombre. Ahora se copia y `find_neighbors` excluye al propio nodo.
+- **Un nodo ya no es sujeto de sí mismo** (hallado en la repetición del Capítulo 3): «Razonamiento hacia atrás» listó su propio nombre como
+  `subject`; `EntityIndex.find(..., exclude=propio)` no lo encontraba y se creaba un stub homónimo, adoptado después como padre `inferred`
+  con una arista hacia el propio nodo. Ahora el extractor descarta los sujetos con la misma `entity_key` que el nodo. Sin reprocesar todavía.
+- **Adopción por lotes** (`GRAPH_ADOPT_BATCH`, 6): un `adopt_stub` por documento y lote con `stubs[]` y salida `items[]` (`nodes.adopt@3`);
+  antes uno por stub. La verificación de los padres adoptados va agrupada: los `inferred`/`external` en un único `verify_nodes` sin fragmento
+  (su evidencia son los claims de sus hijos) y los `text` por su sección. Los trabajos `adopt_stub` con el formato antiguo ya no se aceptan.
+- **Re-verificación agrupada tras corregir**: las correcciones (`fix_question`) siguen siendo un trabajo por pregunta, pero la última de las
+  hermanas de una verificación encola un solo `verify_questions` con todas las corregidas. Antes cada corrección tenía su propia
+  verificación: en el Capítulo 3, 41 trabajos `verify_questions` para 10 fragmentos (el 31 % de los tokens de entrada).
+- **Corrección en lote** (`VERIFY_FIX_BATCH`, 6): las preguntas rechazadas por una misma verificación se corrigen en un solo `fix_question`
+  (`questions[]` → `items[]`, `qg.fix@3`), cada una con su categoría y con la observación del verificador (`verifier_note`, su `journal_entry`:
+  el verificador no da motivo por pregunta, solo categoría, así que la nota es la del lote entero). Las marcas del usuario (`origin: flag`) van
+  en lotes de 1 con la misma forma. Un `fix_question` en formato antiguo ya no se acepta. `VERIFY_FIX_ROUNDS` sigue en 1 y RV-5 sigue exigiendo el porqué.
+- **Explicaciones de comparativas y propiedades sin causa en el apunte**: `qg.node@4` (QN-6) y `qg.fix@3` indican usar conocimiento general
+  del dominio, como ya permite QG-8, para explicar el mecanismo o la razón técnica, sin cambiar la respuesta ni contradecir el claim. En el
+  Capítulo 3, 6 de las 10 preguntas retiradas lo fueron por `bad_explanation` (la explicación reformulaba la respuesta o su inversión) y
+  las otras 4 por distractores poco plausibles o ambiguos.
+- **`qv.verify@3`** (alineación con QG-8): RV-5 sigue exigiendo el porqué, pero la explicación puede apoyarse en conocimiento general correcto del
+  dominio para explicar el mecanismo o la razón técnica, siempre que no contradiga el fragmento ni cambie la respuesta; que esa causa no figure en
+  el fragmento ya no es motivo de rechazo (RV-1 y RV-2 se siguen juzgando solo con el fragmento). Motivo: en la repetición del Capítulo 3, «Certeza de
+  las soluciones» se retiró con dos `bad_explanation` cuyo motivo era que la causa «no figura en el fragmento», justo lo que `qg.node@4` y `qg.fix@3`
+  piden. Con `qv.verify@2`, 4 de las 5 comparativas de programación convencional frente a sistemas expertos habían pasado.
+- **Preguntas atascadas en `pending_verification`** (no era un `fix_question` fallido: la pregunta nunca llegó a tener trabajo de
+  verificación). Causa: el último `node_question` de un fragmento no llamaba a `flush_question_verification` si activaba todas sus preguntas
+  (padre adoptivo), y las que habían dejado esperando los trabajos anteriores quedaban sin verificar. Ahora todo `node_question` hace el
+  flush, y el flush no incluye preguntas que ya viajan en una verificación o están en corrección. Red de seguridad
+  (`verification.flush_waiting_questions`): se ejecuta en `graph advance` y cuando un `node_question` o `fix_question` falla del todo o
+  termina en conflicto; una corrección fallida retira su pregunta (como `unfixable`). Un trabajo que caduca por `max intentos agotados` en
+  `claim` no pasa por ahí: lo recoge `graph advance`.
+
+## Grafo de conocimiento G2–G6: nodos, juez, verificación, stubs y pregunta por nodo (2026-11-13, rama `feat/grafo-conceptos`)
+
+Plan completo en `GRAFO.md` (fuera del repositorio). Implementado el núcleo de generación; **no** hay todavía bloqueo
+por prerrequisitos ni cambios en la app (G7–G9 pendientes de revisar los resultados).
+
+**Cambio posterior (claim más largo):** el `claim` pasa de «una o dos frases» a «hasta unas 5 líneas» (~500 caracteres,
+sin fijar nº de frases). Prompts `nodes.extract@3` y `nodes.adopt@2`; límite del esquema 600 → 800 caracteres. Los nodos
+generados con `extract@2` conservan claims cortos; hay que reprocesar para que el cambio surta efecto.
+`qg.node@2` quita el tope de «unas 25 palabras» en la respuesta de la pregunta (QN-1): la longitud la marca el claim.
+`nodes.verify@2`: el verificador juzga el claim contra el fragmento completo y no contra la cita (NV-1; con `@1` rechazaba como
+`unsupported` claims que sí estaban en el fragmento, p. ej. «no respalda la afirmación, aunque esta aparezca en el fragmento»), la
+notación matemática (LaTeX frente a glifos Unicode del PDF) no cuenta, y un claim con varias ideas relacionadas ya no se rechaza (NV-3;
+la categoría `multiple_ideas` sigue en el esquema por compatibilidad). Con `@1`, 52 de 241 candidatos de `ia` salieron
+`unsupported` y 18 `multiple_ideas`. Sin reprocesar todavía.
+
+**Ajustes tras revisar la ejecución de `ia` (sin reprocesar todavía)**
+- Juez: `NODE_JUDGE_THRESHOLD` 0,85 → 0,88 y `NODE_JUDGE_MAX_CANDIDATES` 3 → 6. Calibrado con los 473 pares juzgados: el 83 % salió
+  `distinct` y la similitud no separa las clases (`same` desde 0,858, `distinct` hasta 0,934). Con 0,88 el juez recibe 170 pares (el 36 %),
+  44 de 62 trabajos y conserva 17 de 20 `same`; los tres que se pierden son paráfrasis entre gallego y castellano. Los pares con el mismo
+  nombre siguen yendo siempre al juez. Con 0,90 se perdería el 30 % de los `same` y el 70 % de las relaciones `detail_of`/`parent_of`.
+- Resolución de nombres: `EntityIndex` solo contiene nodos `active` y `stub`. Antes incluía candidatos sin verificar y 31 aristas
+  `requires` (y 16 sujetos) acabaron apuntando a padres rechazados, sin crear el stub que habría rellenado la adopción. Ahora el sujeto
+  crea un stub, los verificados del mismo lote se enlazan entre sí y un nodo rechazado deja sin aristas ni sujetos resueltos.
+- `node_question` agrupa los nodos de un fragmento (`NODE_QUESTION_BATCH`, 6): un trabajo por fragmento y lote, con `node_ids` y `questions[]`
+  (`qg.node@3`). Cada llamada gastaba unos 12,7k tokens de entrada (sobrecarga fija del backend) aunque el nodo ocupe decenas. `graph advance`
+  reencola los nodos activos sin pregunta. Los trabajos antiguos con `node_id` se siguen leyendo.
+- Contexto contiguo: `extract_nodes` (`nodes.extract@4`) y `verify_nodes` reciben `background_before`/`background_after` (final del apartado
+  anterior y principio del siguiente, mismo apartado, `GENERATION_NEIGHBOR_CHARS`), como ya hacía la generación de preguntas. Es contexto: los
+  nodos y la cita salen solo del fragmento.
+- Extracción que divide (`nodes.extract@4`, EN-3b): si un fragmento reúne ideas independientes (se pueden preguntar por separado), el extractor crea
+  un nodo por idea, cada uno con su cita, y enlaza con `requires` las que dependen de otra; una definición con su utilidad o sus condiciones sigue
+  siendo un nodo. Así el artefacto no omite parte del nodo y `multiple_ideas` deja de ser motivo de rechazo.
+- **`link_parents`** (nuevo trabajo, `nodes.link@1`, `services/links.py` y `services/retrieval.py`): cuando ya no quedan trabajos de nodos en
+  curso, cada nodo activo sin `requires` entrante que no sea `definition` recibe candidatos a padre por recuperación híbrida (vectores + BM25 +
+  encabezado, fusión RRF): 5 nodos del curso y 5 chunks del documento (`LINK_CANDIDATES_*`). Un LLM decide por sección y lote
+  (`LINK_PARENTS_BATCH`, 6): padre existente (`node_id`), padre nuevo (`new_name` + el chunk que lo define) o raíz. Un padre nuevo es un stub cuyo
+  `section_chunk_id` es ese chunk, y la adopción actual lo rellena en modo `text` y lo verifica. Las aristas pasan por la comprobación de ciclos
+  (`would_cycle` + `add_edge`); los descendientes del nodo nunca son candidatos. `GRAPH_LINK_PARENTS=false` lo desactiva; `graph advance` lo relanza.
+  `graph extract --heading «Capítulo 3»` limita la extracción a los chunks cuyo encabezado lo contiene.
+- Prueba de recuperación previa (`graph-run/retrieval_experiment.py`, 66 aristas `requires` de `ia` ocultadas una a una): el padre está entre los
+  5 primeros nodos el 82 % de las veces (híbrido, consulta = el hijo) y su chunk definidor entre los 5 primeros el 69 % en las aristas con padre e hijo
+  en chunks distintos (azar: 7 %). Sirve para generar candidatos, no para decidir.
+- `graph-run/retrieval_experiment.py`: prueba de recuperación (vectores, BM25 y fusión) sobre las aristas `requires` existentes, para decidir el
+  RAG de la adopción de stubs. Solo lectura y sin tokens de Codex.
+
+**Hecho**
+- Migración `0009`: `nodes`, `node_aliases`, `node_subjects`, `node_evidence`, `node_edges`, `node_tags`, `vec_nodes`;
+  `questions.node_id` (índice único `(node_id, type)`: un artefacto por tipo y nodo) y `question_states.unlocked_at` /
+  `last_correct` (columnas reservadas para G7).
+- Tubería en `services/nodes.py`: `extract_nodes` → duplicado exacto y cita literal (sin LLM) → embeddings + `judge_nodes`
+  solo por encima de `NODE_JUDGE_THRESHOLD` → `verify_nodes` → aristas, sujetos y stubs → `adopt_stub` (texto → inferido →
+  externo) → `node_question` → `verify_questions` existente. Las preguntas de un mismo fragmento se verifican juntas.
+- Worker: prompts `nodes.extract@2`, `nodes.judge@1`, `nodes.verify@1`, `nodes.adopt@1`, `qg.node@1` y sus handlers.
+- CLI: `flashback-core graph extract|advance|stats|reset-questions`.
+- Embeddings: modelo `google/embeddinggemma-2` (768 d) con prefijo de similitud simétrica y servidor local en
+  `deploy/embedding-server/` (formato OpenAI). Las tablas `vec_*` se recrean con `flashback-core reindex-embeddings`.
+
+**Decidido al implementar (diferencias con el plan)**
+- Los nombres de entidad se resuelven por coincidencia exacta o alias tras normalizar (sin tildes, signos ni artículos).
+  Con este modelo los embeddings de nombres cortos no discriminan (DES~RSA 0,86 frente a DES~Data Encryption Standard 0,87),
+  así que no se usan para nombres; el embedding solo se aplica a claims.
+- La similitud entre claims está comprimida (~0,80 de mediana entre pares no relacionados): el embedding solo filtra y decide el juez.
+- Un padre adoptivo `inferred`/`external` activa su pregunta tras validarla mecánicamente, sin `verify_questions` contra el
+  fragmento (que no lo define); queda con `provenance` distinta de `text`.
+
+**Pendiente/límites**
+- G7 (bloqueo y selección v3), G8 (app) y G9 (UI y métricas) no están hechos. El desbloqueo, `unlocked_at` y `last_correct`
+  todavía no se calculan.
+- Los nombres con variantes que no se normalizan igual («DES» / «Data Encryption Standard») crean stubs duplicados.
+- `NODE_JUDGE_THRESHOLD` (0,85) y `node_max_per_chunk` (8) están sin calibrar con más de una asignatura.
+
+**Dependencias nuevas:** solo para el servidor de embeddings (entorno aparte): `torch`, `torchvision`, `sentence-transformers`.
+
 ## Post-H8 — Selección diaria v2: nuevas mezcladas entre asignaturas (2026-11-13)
 
 **Hecho**

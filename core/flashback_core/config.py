@@ -58,6 +58,32 @@ class Settings(BaseSettings):
     ## @brief Fija la similitud coseno mínima inclusiva para solicitar un juicio de duplicidad.
     # @note Settings no acota los umbrales de similitud ni comprueba su orden relativo.
     dedup_judge_threshold: float = Field(default=0.88, ge=0.0, le=1.0)
+    ## @brief Similitud coseno mínima entre claims de nodos para que decida el juez de duplicados (T, grafo).
+    # @note Con embeddinggemma-2 y el prefijo de similitud los textos sin relación ya puntúan ~0,75. Calibrado sobre 473 pares
+    # juzgados de `ia` (el 83 % salió `distinct`): con 0,88 el juez recibe el 36 % de los pares y conserva el 85 % de los
+    # `same` (los que se pierden son paráfrasis entre gallego y castellano); con 0,90 se pierde el 30 %.
+    node_judge_threshold: float = Field(default=0.88, ge=0.0, le=1.0)
+    ## @brief Vecinos máximos que se entregan al juez por cada nodo candidato.
+    node_judge_max_candidates: int = Field(default=6, ge=1, le=10)
+    ## @brief Nodos máximos que se agrupan en un trabajo node_question (un trabajo por fragmento y lote).
+    node_question_batch: int = Field(default=6, ge=1, le=20)
+    ## @brief Nodos máximos que puede devolver la extracción de un fragmento.
+    node_max_per_chunk: int = Field(default=8, ge=1, le=30)
+    ## @brief Activa la consolidación de padres (`link_parents`): decide de qué depende cada nodo que quedó sin padre.
+    graph_link_parents: bool = True
+    ## @brief Nodos máximos por trabajo link_parents (un trabajo por sección y lote).
+    link_parents_batch: int = Field(default=6, ge=1, le=20)
+    ## @brief Nodos y chunks candidatos que la recuperación híbrida entrega a link_parents por cada nodo.
+    # @note En `ia` el padre real estaba entre los 5 primeros nodos el 82 % de las veces y su chunk entre los 5 primeros el 69 %.
+    link_candidates_nodes: int = Field(default=5, ge=1, le=15)
+    link_candidates_chunks: int = Field(default=5, ge=1, le=15)
+    ## @brief Caracteres de claim o de extracto de chunk que se muestran de cada candidato.
+    link_excerpt_chars: int = Field(default=400, ge=100, le=2000)
+    ## @brief Permite que la adopción de stubs use conocimiento general del LLM como último recurso.
+    graph_external_parents: bool = True
+    ## @brief Stubs máximos por trabajo adopt_stub (un trabajo por documento y lote); su verificación va agrupada igual.
+    # @note Cada llamada al backend gasta ~12,7k tokens de entrada aunque el payload sea pequeño: agrupar es lo que más ahorra.
+    graph_adopt_batch: int = Field(default=6, ge=1, le=20)
     ## @brief Fija los minutos de reserva añadidos a la hora UTC por claim y heartbeat.
     # @details La caducidad permite recuperar el trabajo; no basta por sí sola para rechazar un
     # resultado válido.
@@ -83,11 +109,14 @@ class Settings(BaseSettings):
     # planificar.
     daily_review_goal: int = Field(default=20, ge=1, le=10000)
     ## @brief Elige la versión del algoritmo de selección diaria que publica el Core.
-    # @details weighted-finish-v2 desempata por el hash SHA-256 del UUID de la pregunta, de modo que
+    # @details weighted-finish-v4 es v3 más el enfriamiento: una pregunta repasada hace menos de 24 h (en la práctica, un
+    # fallo, que FSRS vuelve a vencer a los 10 minutos) deja de competir con los repasos y las nuevas y solo rellena al final
+    # de la cola, de la más antigua a la más reciente (services/planning.py COOLDOWN). weighted-finish-v3 es v2 más el
+    # bloqueo por prerrequisitos del grafo y la propagación del fallo al padre inmediato (GRAFO.md §8). weighted-finish-v2 desempata por el hash SHA-256 del UUID de la pregunta, de modo que
     # las nuevas se mezclan entre asignaturas. weighted-finish-v1 desempata por course_id (las
     # nuevas salen asignatura a asignatura). Cambiarla cambia la huella de parámetros: los móviles
-    # hacen un bootstrap nuevo, sin reinstalar la app.
-    selection_version: Literal["weighted-finish-v1", "weighted-finish-v2"] = "weighted-finish-v2"
+    # hacen un bootstrap nuevo, sin reinstalar la app. Un APK anterior rechaza v4: instala primero la app.
+    selection_version: Literal["weighted-finish-v1", "weighted-finish-v2", "weighted-finish-v3", "weighted-finish-v4"] = "weighted-finish-v4"
     ## @brief Selecciona la zona IANA que delimita los días de estudio.
     # @details ZoneInfo valida el nombre; cuotas y rachas siguen sus cambios de offset, con
     # instantes persistidos en UTC.
@@ -202,6 +231,9 @@ class Settings(BaseSettings):
     question_max_active_per_chunk: int = Field(default=8, ge=1)
     ## @brief Intentos automáticos de fix_question antes de retirar una pregunta rechazada por el revisor.
     verify_fix_rounds: int = Field(default=1, ge=0, le=5)
+    ## @brief Preguntas máximas por trabajo fix_question cuando vienen de una verificación (de una marca del usuario va 1).
+    # @note Cada llamada gasta ~12,7k tokens de entrada aunque el payload sea pequeño: corregir en lote es lo que más ahorra.
+    verify_fix_batch: int = Field(default=6, ge=1, le=20)
     ## @brief Marcas pendientes necesarias para crear verify_flagged (H7).
     flag_batch_size: int = Field(default=5, ge=1)
 
@@ -222,21 +254,21 @@ class Settings(BaseSettings):
     priority_bulk: int = 0
 
     ## @brief Fija la URL del servicio de embeddings.
-    # @details EmbeddingClient retira las barras finales y añade /api/embed.
-    embedding_base_url: str = "http://127.0.0.1:11434"
+    # @details EmbeddingClient retira las barras finales y añade /api/embed u /v1/embeddings según embedding_api.
+    embedding_base_url: str = "http://127.0.0.1:11435"
     ## @brief Formato del servicio de embeddings: ollama (/api/embed) u openai (/v1/embeddings) (C3).
-    embedding_api: str = "ollama"
-    ## @brief Prefijos de tarea que algunos modelos exigen (consulta frente a documento); vacíos por defecto.
-    embedding_prefix_query: str = ""
-    embedding_prefix_document: str = ""
+    embedding_api: str = "openai"
+    ## @brief Prefijos de tarea del modelo. embeddinggemma-2 usa el mismo prefijo de similitud para ambos lados (tarea simétrica).
+    embedding_prefix_query: str = "task: sentence similarity | query: "
+    embedding_prefix_document: str = "task: sentence similarity | query: "
     ## @brief Selecciona el modelo remoto de embeddings.
     # @details Sus vectores deben ser compatibles con embedding_dim y los índices del almacén.
-    embedding_model: str = "jina-embeddings-v5-text-small"
+    embedding_model: str = "google/embeddinggemma-2"
     ## @brief Fija el número de componentes de los vectores y del esquema vectorial.
     # @details Las respuestas remotas con otra longitud se rechazan y dejan contenido pendiente de
     # vectorización.
     # @note Cambiarlo no convierte los vectores ni las tablas existentes.
-    embedding_dim: int = 1024
+    embedding_dim: int = 768
     ## @brief Fija el tiempo de espera de httpx para vectorizar, en segundos.
     # @details Los fallos HTTP dejan contenido pendiente para reintentar después.
     embedding_timeout_s: float = 30.0
@@ -264,6 +296,9 @@ class Settings(BaseSettings):
     ## @brief Limita las preguntas pendientes por tanda de reintentos de vectorización.
     # @details Admite de 1 a 500 preguntas por lote, sin fijar un intervalo temporal.
     embedding_retry_batch: int = Field(default=100, ge=1, le=500)
+    ## @brief Fragmentos por petición cuando se vectorizan en bloque (`reindex-embeddings --embed`).
+    # @note En CPU, embeddinggemma-2 da ~2 fragmentos/s: una petición con 32 ya tarda ~20 s y con 96 supera EMBEDDING_TIMEOUT_S (30).
+    embedding_batch: int = Field(default=8, ge=1, le=64)
 
     ## @brief Recupera la ruta validada de la base SQLite bajo data_dir.
     # @param self Configuración que aporta la raíz del almacén a data_path.

@@ -13,7 +13,8 @@ from .config import Settings, load_profiles
 from .core_client import CoreClient, CoreError, CoreStopped
 from .handlers import (generate_questions, journal_compact, verify_questions, fix_question, improve_explanation,
                        build_inventory, build_outline, build_refs, build_section,
-                       build_integrate, build_fix, verify_notes, verify_flagged)
+                       build_integrate, build_fix, verify_notes, verify_flagged,
+                       extract_nodes, judge_nodes, verify_nodes, adopt_stub, node_question, link_parents)
 from .profiles import JOB_PROFILES, build_backends
 from .validate import validate
 
@@ -21,7 +22,9 @@ HANDLERS = {"generate_questions": generate_questions, "journal_compact": journal
             "verify_questions": verify_questions, "fix_question": fix_question, "improve_explanation": improve_explanation,
             "build_inventory": build_inventory, "build_outline": build_outline, "build_refs": build_refs,
             "build_section": build_section, "build_integrate": build_integrate,
-            "build_fix": build_fix, "verify_notes": verify_notes, "verify_flagged": verify_flagged}
+            "build_fix": build_fix, "verify_notes": verify_notes, "verify_flagged": verify_flagged,
+            "extract_nodes": extract_nodes, "judge_nodes": judge_nodes, "verify_nodes": verify_nodes,
+            "adopt_stub": adopt_stub, "node_question": node_question, "link_parents": link_parents}
 
 
 class Worker:
@@ -67,6 +70,7 @@ class Worker:
         run = {"profile": job["profile"], "backend": "", "model": "", "prompt_id": "", "prompt_version": 0,
                "params": {}, "input_hash": hashlib.sha256(json.dumps(job["input"], sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest(),
                "tokens_in": 0, "tokens_out": 0, "duration_ms": 0, "attempt": job["attempt"], "started_at": started}
+        cached = [0]  # tokens servidos desde la caché del prompt (solo se registran en el log: el Core no los guarda)
 
         def is_cancelled():
             return cancelled.is_set() or self.shutdown.is_set() or lease_lost.is_set()
@@ -113,6 +117,7 @@ class Worker:
                 result = backend.chat(messages, job["output_schema"], params, enable_thinking, update, is_cancelled)
                 run["tokens_in"] += result.tokens_in
                 run["tokens_out"] += result.tokens_out
+                cached[0] += result.tokens_cached
                 if is_cancelled():
                     raise Cancelled()
                 if result.finish_reason == "length":
@@ -165,8 +170,8 @@ class Worker:
         finally:
             stop_heartbeat.set()
             thread.join(timeout=1)
-            logging.info("%s job_id=%s type=%s duration_ms=%s tokens=%s", outcome, job_id, kind,
-                         int((time.monotonic() - start) * 1000), run["tokens_out"])
+            logging.info("%s job_id=%s type=%s duration_ms=%s tokens=%s tokens_in=%s cached=%s", outcome, job_id, kind,
+                         int((time.monotonic() - start) * 1000), run["tokens_out"], run["tokens_in"], cached[0])
 
     def _fail(self, job_id, kind, message, retryable, run, start):
         run["duration_ms"] = int((time.monotonic() - start) * 1000)

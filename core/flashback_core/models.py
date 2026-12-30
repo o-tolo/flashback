@@ -377,6 +377,9 @@ QUESTION_STATUSES = ("pending_verification", "active", "flagged", "suspended", "
 class Question(TimestampMixin, Base):
     ## @brief Asigna el nombre SQL de la tabla de preguntas.
     __tablename__ = "questions"
+    ## @brief Como mucho un artefacto de cada tipo por nodo conceptual (grafo de conocimiento, G2).
+    __table_args__ = (Index("uq_questions_node_type", "node_id", "type", unique=True,
+                            sqlite_where=text("node_id IS NOT NULL")),)
 
     ## @brief Identifica la pregunta mediante un UUID textual.
     # @details Es una clave primaria String(36); el default Python genera un uuid4 por inserción.
@@ -429,6 +432,14 @@ class Question(TimestampMixin, Base):
     payload_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     ## @brief Pregunta que esta sustituye cuando la corrección cambió la respuesta correcta (FSRS desde cero).
     replaces_id: Mapped[str | None] = mapped_column(ForeignKey("questions.id", ondelete="SET NULL"), nullable=True)
+    ## @brief Nodo conceptual del que deriva esta pregunta; nulo en las preguntas anteriores al grafo.
+    node_id: Mapped[str | None] = mapped_column(ForeignKey("nodes.id", ondelete="SET NULL"), nullable=True, index=True)
+    ## @brief Ids de las preguntas activas de las que depende esta (prerrequisitos efectivos, aplanados por transparencia).
+    # @details Los calcula `services/prerequisites.py` al cambiar el grafo; `None` equivale a lista vacía. Es lo único del
+    # grafo que conoce la app: ver GRAFO.md §8.2.
+    prerequisites: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    ## @brief Etiqueta «estate atento» derivada de su nodo: `inferred`, `external` o `conflict` (None si no hay).
+    attention: Mapped[str | None] = mapped_column(String, nullable=True)
     ## @brief Marcas del usuario rechazadas por el revisor; una segunda marca tras un rechazo retira la pregunta.
     flag_rejections: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
@@ -488,6 +499,10 @@ class QuestionState(Base):
     # @details NULL indica ausencia de repaso; FSRS mide desde la respuesta del cliente los días
     # transcurridos.
     last_review: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ## @brief Primer acierto de la pregunta; desbloquea a los nodos que dependen de ella (monótono).
+    unlocked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ## @brief Resultado de la última respuesta, para propagar un fallo al padre inmediato.
+    last_correct: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     ## @brief Expone la pregunta mediante la clave primaria y foránea question_id.
     # @details Es la relación inversa de Question.state.
@@ -604,6 +619,7 @@ JOB_TYPES = (
     "improve_explanation",
     "build_inventory", "build_outline", "build_refs", "build_section", "build_integrate", "build_fix",
     "verify_notes",
+    "extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "node_question", "link_parents",
 )
 ## @brief Perfiles del Worker (N8): cada trabajo se atiende con uno.
 JOB_PROFILES = ("generate", "build", "verify")
@@ -618,7 +634,11 @@ JOB_TYPE_PROFILE = {
     "build_inventory": "build", "build_outline": "build", "build_refs": "build",
     "build_section": "build", "build_integrate": "build", "build_fix": "build",
     "verify_notes": "verify",
+    "extract_nodes": "generate", "judge_nodes": "verify", "verify_nodes": "verify",
+    "adopt_stub": "generate", "node_question": "generate", "link_parents": "generate",
 }
+## @brief Tipos de trabajo del grafo de conocimiento (G3-G6).
+NODE_JOB_TYPES = ("extract_nodes", "judge_nodes", "verify_nodes", "adopt_stub", "node_question", "link_parents")
 ## @brief Enumera los estados operativos de la cola.
 # @details pending espera reclamación; claimed mantiene una reserva; done registra aceptación;
 # failed conserva un fallo.
@@ -830,3 +850,110 @@ class QuestionFlag(Base):
     ## wrong: pregunta o respuesta errónea (la oculta y pasa por el revisor); explanation: pide mejorar la explicación.
     kind: Mapped[str] = mapped_column(String, default="wrong", server_default="wrong")
     batch_job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
+
+
+## @brief Estados del ciclo de vida de un nodo conceptual.
+# @details candidate: extraído y pendiente de duplicados y verificación; active: verificado; stub: entidad
+# conocida solo por referencia (sin claim); duplicate y rejected se conservan como registro; suspended: sin
+# evidencia vigente.
+NODE_STATUSES = ("candidate", "active", "stub", "duplicate", "rejected", "suspended")
+## @brief Origen del contenido de un nodo: cita textual, deducido de sus hijos o conocimiento general.
+NODE_PROVENANCE = ("text", "inferred", "external")
+## @brief Forma del contenido del nodo; elige el prompt de la pregunta. `fact` es el dato puntual.
+NODE_TYPES = ("definition", "property", "procedure", "comparison", "formula", "fact")
+## @brief Tipos de arista: requires bloquea; related y contradicts son simétricas y no bloquean.
+NODE_EDGE_TYPES = ("requires", "related", "contradicts")
+## @brief Categorías de rechazo de la verificación de nodos.
+NODE_VERIFY_CATEGORIES = ("unsupported", "not_self_contained", "multiple_ideas", "trivia", "wrong_type", "other")
+
+
+## @brief Nodo conceptual del grafo de conocimiento: una idea atómica con nombre y afirmación.
+# @details Un nodo tiene como máximo un artefacto por tipo (hoy, una pregunta MCQ). Que sea general o específico
+# lo dice solo su posición en el grafo.
+class Node(TimestampMixin, Base):
+    __tablename__ = "nodes"
+    __table_args__ = (
+        CheckConstraint("status IN ('candidate', 'active', 'stub', 'duplicate', 'rejected', 'suspended')", name="node_status"),
+        CheckConstraint("provenance IN ('text', 'inferred', 'external')", name="node_provenance"),
+        Index("ix_nodes_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    name: Mapped[str] = mapped_column(String)
+    ## @brief Texto de hasta unas 5 líneas, autocontenido y con una sola idea; nulo en los stubs.
+    claim: Mapped[str | None] = mapped_column(Text, nullable=True)
+    semantic_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    status: Mapped[str] = mapped_column(String, default="candidate")
+    provenance: Mapped[str] = mapped_column(String, default="text")
+    duplicate_of: Mapped[str | None] = mapped_column(ForeignKey("nodes.id", ondelete="SET NULL"), nullable=True)
+    reject_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("generation_runs.id", ondelete="SET NULL"), nullable=True)
+    ## @brief Curso y fragmento de la evidencia primaria; de ellos hereda su pregunta.
+    course_id: Mapped[int | None] = mapped_column(ForeignKey("courses.id", ondelete="SET NULL"), nullable=True, index=True)
+    chunk_id: Mapped[int | None] = mapped_column(ForeignKey("document_chunks.id", ondelete="SET NULL"), nullable=True, index=True)
+    embedded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ## @brief Datos pendientes hasta la verificación: requires por nombre, veredictos del juez, intentos de adopción.
+    draft: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    aliases: Mapped[list["NodeAlias"]] = relationship(cascade="all, delete-orphan")
+    evidence: Mapped[list["NodeEvidence"]] = relationship(cascade="all, delete-orphan")
+    subjects: Mapped[list["NodeSubject"]] = relationship(cascade="all, delete-orphan", foreign_keys="NodeSubject.node_id")
+
+
+## @brief Nombres alternativos de un nodo; origin: extracted o learned (aprendido de un duplicado).
+class NodeAlias(Base):
+    __tablename__ = "node_aliases"
+    __table_args__ = (UniqueConstraint("node_id", "alias"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    node_id: Mapped[str] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"), index=True)
+    alias: Mapped[str] = mapped_column(String)
+    origin: Mapped[str] = mapped_column(String, default="extracted")
+
+
+## @brief Sujetos declarados por el extractor y el nodo al que se resolvieron.
+class NodeSubject(Base):
+    __tablename__ = "node_subjects"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    node_id: Mapped[str] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String)
+    resolved_node_id: Mapped[str | None] = mapped_column(ForeignKey("nodes.id", ondelete="SET NULL"), nullable=True)
+
+
+## @brief Cita literal que respalda un nodo, con su localizador. Exactamente uno de chunk_id/source_unit_id.
+class NodeEvidence(Base):
+    __tablename__ = "node_evidence"
+    __table_args__ = (CheckConstraint("kind IN ('text', 'inferred', 'external')", name="node_evidence_kind"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    node_id: Mapped[str] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"), index=True)
+    chunk_id: Mapped[int | None] = mapped_column(ForeignKey("document_chunks.id", ondelete="SET NULL"), nullable=True, index=True)
+    source_unit_id: Mapped[int | None] = mapped_column(ForeignKey("source_units.id", ondelete="SET NULL"), nullable=True)
+    quote: Mapped[str | None] = mapped_column(Text, nullable=True)
+    locator: Mapped[str] = mapped_column(String, default="")
+    kind: Mapped[str] = mapped_column(String, default="text")
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("generation_runs.id", ondelete="SET NULL"), nullable=True)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+## @brief Arista entre nodos. related y contradicts son simétricas: se guardan una vez con parent_id < child_id.
+class NodeEdge(Base):
+    __tablename__ = "node_edges"
+    __table_args__ = (CheckConstraint("type IN ('requires', 'related', 'contradicts')", name="node_edge_type"),
+                      CheckConstraint("parent_id <> child_id", name="node_edge_distinct"))
+
+    parent_id: Mapped[str] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"), primary_key=True)
+    child_id: Mapped[str] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"), primary_key=True, index=True)
+    type: Mapped[str] = mapped_column(String, primary_key=True)
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("generation_runs.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+## @brief Taxonomía y contexto de un nodo mediante las etiquetas existentes; no bloquea.
+class NodeTag(Base):
+    __tablename__ = "node_tags"
+
+    node_id: Mapped[str] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"), primary_key=True)
+    tag_id: Mapped[int] = mapped_column(ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True)

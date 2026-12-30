@@ -2,7 +2,8 @@
 {% set path = request.url.path %}
 {% set nav = [
   ('Espacio', [('/ui/', 'Inicio', 'home', none), ('/ui/courses', 'Asignaturas', 'book', ('/ui/courses', '/ui/documents')),
-               ('/ui/questions', 'Preguntas', 'layers', ('/ui/questions',)), ('/ui/stats', 'Estadísticas', 'chart', ('/ui/stats',))]),
+               ('/ui/questions', 'Preguntas', 'layers', ('/ui/questions',)), ('/ui/stats', 'Estadísticas', 'chart', ('/ui/stats',)),
+               ('/ui/graph', 'Grafo', 'sync', ('/ui/graph',)), ('/ui/graph/map', 'Mapa del grafo', 'layers', ('/ui/graph/map',))]),
   ('Trabajo de la IA', [('/ui/sources', 'Fuentes', 'file', ('/ui/sources',)), ('/ui/builds', 'Constructor', 'spark', ('/ui/builds',)),
                ('/ui/generation', 'Generación', 'bolt', ('/ui/generation',)), ('/ui/queue', 'Cola de trabajos', 'queue', ('/ui/queue',)),
                ('/ui/verification', 'Verificación', 'shield', ('/ui/verification',))]),
@@ -10,7 +11,7 @@
 {% set ns = namespace(current='Inicio') %}
 {% for group, items in nav %}{% for href, label, glyph, prefixes in items %}{% if (prefixes is none and path == href) or (prefixes is not none and path.startswith(prefixes)) %}{% set ns.current = label %}{% endif %}{% endfor %}{% endfor %}
 <!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#0b201f"><title>{% block title %}Flashback{% endblock %} · Flashback</title><link rel="icon" href="/ui/static/img/bombilla-rota-lima.svg" type="image/svg+xml"><link rel="stylesheet" href="/ui/static/app.css"><link rel="stylesheet" href="/ui/static/katex/katex.min.css"><script defer src="/ui/static/htmx.min.js"></script><script defer src="/ui/static/katex/katex.min.js"></script><script defer src="/ui/static/katex/auto-render.min.js"></script><script defer src="/ui/static/app.js"></script></head>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#0b201f"><title>{% block title %}Flashback{% endblock %} · Flashback</title><link rel="icon" href="/ui/static/img/bombilla-rota-lima.svg" type="image/svg+xml"><link rel="stylesheet" href="/ui/static/app.css?v={{ asset_v }}"><link rel="stylesheet" href="/ui/static/katex/katex.min.css"><script defer src="/ui/static/htmx.min.js?v={{ asset_v }}"></script><script defer src="/ui/static/katex/katex.min.js"></script><script defer src="/ui/static/katex/auto-render.min.js"></script><script defer src="/ui/static/app.js?v={{ asset_v }}"></script></head>
 {% macro brand(label='Core / Web') %}<span class="brand"><span class="brand-icon"><img src="/ui/static/img/bombilla-rota-lima.svg" alt="" width="24" height="32"></span><span><strong>Flashback</strong><small>{{ label }}</small></span></span>{% endmacro %}
 {% set bare = path == '/ui/login' %}
 <body>{% if not bare %}<div class="core-shell">

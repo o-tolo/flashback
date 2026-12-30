@@ -7,7 +7,7 @@ from sqlalchemy import select
 from flashback_core.models import Job, Question, Verification
 from flashback_core.services.results import validate_output
 from tests.conftest import headers
-from tests.helpers import setup_document
+from tests.helpers import fix_output, setup_document
 from tests.test_mobile_sync import Replica, download
 
 QUESTION = {"statement": "¿Qué conecta una arista en un grafo?", "answer": "Vértices",
@@ -79,7 +79,7 @@ def test_pipeline_and_sync(client, session, settings, path):
         result = send(client, verify_id, decision(qid, "bad", "ambiguous"))
         fixed = deepcopy(QUESTION)
         fixed["statement"] = "¿Qué elementos conecta una arista?"
-        result = send(client, result["fix_jobs"][0], {"result": "fixed", "question": fixed, "journal_entry": "Corregida."})
+        result = send(client, result["fix_jobs"][0], fix_output(qid, fixed))
         verify_id = result["verify_job_id"]
     if path == "retire":
         send(client, verify_id, decision(qid, "bad", "ambiguous"))
@@ -107,7 +107,7 @@ def test_pipeline_and_sync(client, session, settings, path):
 def test_exact_and_semantic_candidates(client, session, settings, embedder):
     doc = setup_document(client, session, settings)
     embedder.up = True
-    vector = [1.0] + [0.0] * 1023
+    vector = [1.0] + [0.0] * 767
     other_text = "¿Qué une una arista?"
     embedder.vectors[other_text] = vector
     embedder.vectors[QUESTION["statement"]] = vector
@@ -150,7 +150,7 @@ def test_verifier_requires_all_ids_once_and_unfixable(client, session, settings)
     session.expire_all()
     assert session.get(Question, qid).status == "pending_verification"
     fix_id = send(client, verify_id, decision(qid, "bad", "ungrounded"))["fix_jobs"][0]
-    send(client, fix_id, {"result": "unfixable", "question": None, "journal_entry": "No corregible."})
+    send(client, fix_id, fix_output(qid))
     session.expire_all()
     assert session.get(Question, qid).status == "retired"
 
@@ -213,3 +213,113 @@ def test_removed_chunk_without_substitute_suspends_questions(client, session, se
     session.expire_all()
     assert session.get(Question, question.id).status == "suspended"
     assert session.get(type(chunk), chunk.id).status == "missing"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Corrección y re-verificación en lote
+# ---------------------------------------------------------------------------------------------------------------------
+
+SECOND = {**QUESTION, "statement": "¿Qué almacena un vértice de un grafo?", "answer": "Datos"}
+NOTE = "Las explicaciones solo reformulan la respuesta."
+
+
+def two_bad_questions(client, session, settings, batch=None):
+    if batch is not None:
+        settings.verify_fix_batch = batch
+    doc = setup_document(client, session, settings)
+    job = Job(type="generate_questions", profile="generate", course_id=doc.course_id, chunk_id=doc.chunks[0].id,
+              payload={"target_count": 2})
+    session.add(job)
+    session.commit()
+    made = send(client, job.id, {"questions": [deepcopy(QUESTION), deepcopy(SECOND)], "skipped_reason": None, "journal_entry": "G."})
+    items = [{"id": qid, "v": "bad", "c": cat, "dup_of": None} for qid, cat in zip(made["created"], ("bad_explanation", "bad_distractor"))]
+    fixes = send(client, made["verify_job_id"], {"items": items, "journal_entry": NOTE})["fix_jobs"]
+    session.expire_all()
+    return doc, made["created"], fixes
+
+
+def fixed(statement):
+    return {**QUESTION, "statement": statement}
+
+
+def batch_output(*pairs):
+    """pairs: (id, pregunta corregida o None)."""
+    return {"items": [{"id": i, "result": "fixed" if q else "unfixable", "question": q} for i, q in pairs], "journal_entry": "C."}
+
+
+def test_rejections_of_one_verification_are_fixed_in_one_job_with_the_exact_reason(client, session, settings):
+    doc, ids, fixes = two_bad_questions(client, session, settings)
+    (fix,) = fixes  # un solo trabajo para las dos preguntas
+    payload = session.get(Job, fix).payload
+    assert [(q["id"], q["category"]) for q in payload["questions"]] == list(zip(ids, ("bad_explanation", "bad_distractor")))
+    assert payload["verifier_note"] == NOTE and payload["round"] == 0 and "origin" not in payload
+    out = send(client, fix, batch_output((ids[0], fixed("¿Qué elementos conecta una arista de un grafo?")),
+                                         (ids[1], fixed("¿Qué guarda cada vértice de un grafo?"))))
+    session.expire_all()
+    verify = session.get(Job, out["verify_job_id"])  # y una sola re-verificación con las dos
+    assert sorted(q["id"] for q in verify.payload["questions"]) == sorted(ids) and verify.payload["round"] == 1
+    assert len(session.scalars(select(Job).where(Job.type == "verify_questions")).all()) == 2
+
+
+def test_fix_batches_split_by_setting_and_the_last_one_reverifies_all(client, session, settings):
+    doc, ids, fixes = two_bad_questions(client, session, settings, batch=1)
+    assert len(fixes) == 2
+    first = send(client, fixes[0], batch_output((ids[0], fixed("¿Qué elementos conecta una arista de un grafo?"))))
+    assert first["verify_job_id"] is None  # hay otra corrección en curso: se espera
+    last = send(client, fixes[1], batch_output((ids[1], fixed("¿Qué guarda cada vértice de un grafo?"))))
+    session.expire_all()
+    assert sorted(q["id"] for q in session.get(Job, last["verify_job_id"]).payload["questions"]) == sorted(ids)
+
+
+def test_unfixable_item_is_retired_and_the_rest_are_reverified(client, session, settings):
+    doc, ids, (fix,) = two_bad_questions(client, session, settings)
+    out = send(client, fix, batch_output((ids[0], None), (ids[1], fixed("¿Qué guarda cada vértice de un grafo?"))))
+    session.expire_all()
+    assert out["retired"] == [ids[0]] and session.get(Question, ids[0]).status == "retired"
+    assert [q["id"] for q in session.get(Job, out["verify_job_id"]).payload["questions"]] == [ids[1]]
+
+
+def test_fix_output_must_cover_every_question_once_and_be_valid(client, session, settings):
+    doc, ids, (fix,) = two_bad_questions(client, session, settings)
+    job = session.get(Job, fix)
+    assert any("exactamente una vez" in e for e in validate_output(job, batch_output((ids[0], fixed("¿Otra?"))), settings))
+    broken = {**QUESTION, "distractors": ["a", "b"]}
+    assert validate_output(job, batch_output((ids[0], broken), (ids[1], fixed("¿Otra pregunta distinta?"))), settings)
+    assert validate_output(job, {"items": [{"id": ids[0], "result": "unfixable", "question": fixed("¿X?")},
+                                           {"id": ids[1], "result": "fixed", "question": None}], "journal_entry": "C."}, settings)
+
+
+def test_questions_that_no_longer_wait_do_not_block_the_batch(client, session, settings):
+    doc, ids, (fix,) = two_bad_questions(client, session, settings)
+    session.get(Question, ids[0]).status = "retired"
+    session.commit()
+    out = send(client, fix, batch_output((ids[0], fixed("¿Qué elementos conecta una arista?")),
+                                         (ids[1], fixed("¿Qué guarda cada vértice de un grafo?"))))
+    assert out["skipped"] == [ids[0]]
+    session.expire_all()
+    assert [q["id"] for q in session.get(Job, out["verify_job_id"]).payload["questions"]] == [ids[1]]
+
+
+def test_failed_fix_retires_its_questions_and_releases_the_others(client, session, settings):
+    from flashback_core.services import jobs as job_service
+    doc, ids, fixes = two_bad_questions(client, session, settings, batch=1)
+    send(client, fixes[0], batch_output((ids[0], fixed("¿Qué elementos conecta una arista de un grafo?"))))
+    failing = session.get(Job, fixes[1])
+    failing.status, failing.claimed_by, failing.attempts = "claimed", "w", settings.job_max_attempts
+    session.commit()
+    job_service.fail(session, failing.id, "w", settings, error_kind="backend_error", message="sin respuesta")
+    session.expire_all()
+    assert session.get(Question, ids[1]).status == "retired"
+    verify = session.scalars(select(Job).where(Job.type == "verify_questions").order_by(Job.id.desc())).first()
+    assert [q["id"] for q in verify.payload["questions"]] == [ids[0]]
+
+
+def test_failed_batch_retires_every_question_it_carried(client, session, settings):
+    from flashback_core.services import jobs as job_service
+    doc, ids, (fix,) = two_bad_questions(client, session, settings)
+    failing = session.get(Job, fix)
+    failing.status, failing.claimed_by, failing.attempts = "claimed", "w", settings.job_max_attempts
+    session.commit()
+    job_service.fail(session, failing.id, "w", settings, error_kind="backend_error", message="sin respuesta")
+    session.expire_all()
+    assert {session.get(Question, i).status for i in ids} == {"retired"}

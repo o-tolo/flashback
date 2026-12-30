@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from ..deps import get_session, get_settings
 from ..security import require_role
+from ..services.graph_health import graph_stats
 from ..services.quality import coverage_overview, flag_overview, quality_metrics, review_stats, reviewer_backend
 
 router = APIRouter(prefix="/admin", tags=["quality"], dependencies=[Depends(require_role("admin"))])
@@ -18,6 +19,11 @@ def quality(session: Session = Depends(get_session)):
 @router.get("/flags")
 def flags(session: Session = Depends(get_session), settings=Depends(get_settings)):
     return flag_overview(session, settings)
+
+
+@router.get("/graph")
+def graph(session: Session = Depends(get_session)):
+    return graph_stats(session)
 
 
 @router.get("/stats/coverage")

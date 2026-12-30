@@ -337,3 +337,27 @@ def test_improve_explanation_runs_end_to_end_with_fake_backend():
     core = FakeCore(job)
     make_worker(core, backend, "generate").run_once()
     assert len(core.results) == 1 and not core.failures
+
+
+def test_link_parents_handler_sends_candidates_as_data():
+    from flashback_worker.handlers import link_parents
+    template, messages = link_parents.prepare({"nodes": [{"id": "n1"}], "journal": "no"})
+    assert template.ID == "nodes.link" and messages[0]["role"] == "system" and "n1" in messages[1]["content"]
+    assert "journal" not in messages[1]["content"]
+
+
+def test_fix_and_node_question_prompts_use_general_knowledge_for_explanations():
+    from flashback_worker.prompts import node_question, question_fix
+    assert question_fix.ID == "qg.fix" and question_fix.VERSION == 3
+    for needle in ("verifier_note", "bad_explanation", "bad_distractor", "conocimiento general", "QG-8", "items"):
+        assert needle in question_fix.SYSTEM
+    assert node_question.ID == "qg.node" and node_question.VERSION == 4
+    assert "conocimiento general" in node_question.SYSTEM and "tabla comparativa" in node_question.SYSTEM
+
+
+def test_verifier_keeps_rv5_strict_but_accepts_general_knowledge_in_explanations():
+    from flashback_worker.prompts import question_verification
+    assert question_verification.ID == "qv.verify" and question_verification.VERSION == 3
+    text = question_verification.SYSTEM
+    assert "debe aportar el porqué" in text and "bad_explanation" in text  # RV-5 sigue exigiendo el porqué
+    assert "conocimiento general correcto" in text and "NO es motivo de rechazo" in text

@@ -10,6 +10,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import sqlite_vec
@@ -20,11 +21,11 @@ from sqlalchemy import select, text, update
 
 from .config import Settings
 from .db import make_engine, make_session_factory, create_vec_tables
-from .models import DocumentChunk, EmbeddingState, Question, QuestionState, ReviewLog, SourceUnit
+from .models import DocumentChunk, EmbeddingState, Node, Question, QuestionState, ReviewLog, SourceUnit
 from .scheduler.fsrs import FSRSScheduler
 from .security import ROLES, load_devices, mask_token
 from .services.backup import backup_db, backup_status, dump_questions
-from .services.replay import replay_question
+from .services.replay import apply_progress
 
 
 def alembic_config(settings):
@@ -41,16 +42,54 @@ def migrate(settings):
     command.upgrade(alembic_config(settings), "head")
 
 
+def embed_pending(settings, embedder=None, out=print) -> int:
+    """Vectoriza en lotes pequeños los fragmentos y las preguntas pendientes; una escritura corta por lote. 0 si no queda nada."""
+    from .services.embeddings import EmbeddingClient
+    from .services.pending_embeddings import retry_chunks, retry_questions
+    embedder = embedder or EmbeddingClient(settings)
+    engine = make_engine(settings)
+    factory = make_session_factory(engine)
+    done = 0
+    try:
+        while True:
+            with factory() as session:
+                stats = retry_chunks(session, settings, embedder, settings.embedding_batch)
+                session.commit()
+            done += stats["embedded"]
+            if stats["pending"]:
+                out(f"El servicio de embeddings no responde: quedan {stats['pending']} fragmentos sin vector ({done} hechos). Reintenta con `reindex-embeddings --embed`.")
+                return 1
+            if not stats["embedded"]:
+                break
+            out(f"{done} fragmentos vectorizados")
+        embedded_questions = 0
+        while True:
+            with factory() as session:
+                questions = retry_questions(session, settings, embedder, settings.embedding_retry_batch)
+                session.commit()
+            if questions["pending"]:
+                out(f"El servicio de embeddings no responde: quedan {questions['pending']} preguntas sin vector.")
+                return 1
+            if not questions["embedded"]:
+                break
+            embedded_questions += questions["embedded"]
+        out(f"Listo: {done} fragmentos y {embedded_questions} preguntas vectorizados.")
+        return 0
+    finally:
+        engine.dispose()
+
+
 def reindex(settings):
     engine = make_engine(settings)
     try:
         with engine.begin() as conn:
-            for name in ("vec_chunks", "vec_questions", "vec_units"):
+            for name in ("vec_chunks", "vec_questions", "vec_units", "vec_nodes"):
                 conn.exec_driver_sql(f"DROP TABLE IF EXISTS {name}")
             create_vec_tables(conn, settings.embedding_dim)
             conn.execute(update(DocumentChunk).values(embedded_at=None))
             conn.execute(update(Question).values(embedded_at=None))
             conn.execute(update(SourceUnit).values(embedded_at=None))
+            conn.execute(update(Node).values(embedded_at=None))
             conn.execute(text("DELETE FROM embedding_state"))
             conn.execute(EmbeddingState.__table__.insert().values(id=1, model=settings.embedding_model, dim=settings.embedding_dim))
     finally:
@@ -101,8 +140,7 @@ def restore(settings, source, reviews=None, force=False):
                     state = session.get(QuestionState, question_id)
                     if state is None:
                         raise ValueError(f"No existe el estado de {question_id}")
-                    for key, value in vars(replay_question(session, question_id, FSRSScheduler())).items():
-                        setattr(state, key, value)
+                    apply_progress(session, state, FSRSScheduler())
                 session.commit()
         engine.dispose()
         engine = None
@@ -127,6 +165,52 @@ def restore(settings, source, reviews=None, force=False):
         temp.unlink(missing_ok=True)
         for suffix in ("-wal", "-shm"):
             Path(str(temp) + suffix).unlink(missing_ok=True)
+
+
+def graph_command(settings, args):
+    """Operaciones del grafo de conocimiento (docs/GRAFO.md): extraer, avanzar, estadísticas y vaciar preguntas."""
+    from sqlalchemy import select as sa_select
+    from .models import Course
+    from .services import nodes as graph
+    from .services.embeddings import EmbeddingClient
+    engine = make_engine(settings)
+    try:
+        with make_session_factory(engine)() as session:
+            if args.graph_action == "extract":
+                course = session.scalar(sa_select(Course).where(Course.slug == args.course))
+                if course is None:
+                    raise ValueError(f"No existe el curso {args.course}")
+                jobs = graph.enqueue_course_extraction(session, course.id, settings, args.limit, args.force, args.heading)
+                session.commit()
+                print(f"{len(jobs)} trabajos extract_nodes encolados")
+            elif args.graph_action == "advance":
+                print(graph.advance_candidates(session, settings, EmbeddingClient(settings)))
+                from .services.verification import flush_waiting_questions
+                print({"question_jobs": graph.enqueue_missing_questions(session, settings),
+                       "verify_jobs": flush_waiting_questions(session, settings)})
+                from .services.links import maybe_consolidate
+                print(maybe_consolidate(session, settings))
+                session.commit()
+            elif args.graph_action == "refresh":
+                from .services.prerequisites import refresh
+                print({"updated_questions": refresh(session)})
+                session.commit()
+            elif args.graph_action == "stats":
+                from .services.graph_health import graph_stats
+                print(json.dumps(graph_stats(session), ensure_ascii=False, indent=2, default=str))
+            elif args.graph_action == "reset-questions":
+                if not args.yes:
+                    raise ValueError("Borra las preguntas (todas, o las de --course), su estado y su historial. Haz antes `flashback-core backup` y repite con --yes")
+                course_id = None
+                if args.course:
+                    course = session.scalar(sa_select(Course).where(Course.slug == args.course))
+                    if course is None:
+                        raise ValueError(f"No existe el curso {args.course}")
+                    course_id = course.id
+                print(f"{graph.reset_questions(session, course_id)} preguntas borradas" + (f" de {args.course}" if args.course else " (todas las asignaturas)"))
+                session.commit()
+    finally:
+        engine.dispose()
 
 
 def Session_for_restore(engine):
@@ -185,6 +269,8 @@ def doctor(settings):
         try:
             with urlopen(url.rstrip("/") + ("/health" if label == "LLM" else "/"), timeout=2) as response:
                 report(label, "✓", str(response.status))
+        except HTTPError as exc:  # contestó: el servicio está arriba aunque no tenga esa ruta (el de embeddings solo expone /health y /v1/embeddings)
+            report(label, "✓", f"responde (HTTP {exc.code})")
         except Exception as exc:
             report(label, "⚠", str(exc))
     if shutil.which("tailscale"):
@@ -202,11 +288,28 @@ def main(argv=None):
     for name in ("doctor", "migrate", "backup", "reindex-embeddings"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--data-dir", type=Path)
+        if name == "reindex-embeddings":
+            cmd.add_argument("--embed", action="store_true",
+                             help="después de vaciar los vectores, vectoriza fragmentos y preguntas en lotes pequeños (necesita el servidor de embeddings)")
     cmd = sub.add_parser("restore")
     cmd.add_argument("--db", required=True, type=Path)
     cmd.add_argument("--reviews", type=Path)
     cmd.add_argument("--data-dir", type=Path)
     cmd.add_argument("--force", action="store_true")
+    graph = sub.add_parser("graph")
+    graph_sub = graph.add_subparsers(dest="graph_action", required=True)
+    extract = graph_sub.add_parser("extract")
+    extract.add_argument("--course", required=True)
+    extract.add_argument("--limit", type=int)
+    extract.add_argument("--heading", help="solo los chunks cuyo encabezado contiene este texto (p. ej. «Capítulo 3»)")
+    extract.add_argument("--force", action="store_true")
+    extract.add_argument("--data-dir", type=Path)
+    for name in ("advance", "stats", "refresh"):
+        graph_sub.add_parser(name).add_argument("--data-dir", type=Path)
+    reset = graph_sub.add_parser("reset-questions")
+    reset.add_argument("--yes", action="store_true")
+    reset.add_argument("--course", help="borra solo las preguntas de esta asignatura; sin él se borran las de todas")
+    reset.add_argument("--data-dir", type=Path)
     devices = sub.add_parser("devices")
     device_sub = devices.add_subparsers(dest="device_action", required=True)
     add = device_sub.add_parser("add")
@@ -231,6 +334,10 @@ def main(argv=None):
             restore(settings, args.db, args.reviews, args.force)
         elif args.action == "reindex-embeddings":
             reindex(settings)
+            if args.embed:
+                return embed_pending(settings)
+        elif args.action == "graph":
+            graph_command(settings, args)
         elif args.action == "devices":
             if args.device_action == "add":
                 settings.data_dir.mkdir(parents=True, exist_ok=True)

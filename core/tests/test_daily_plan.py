@@ -289,13 +289,14 @@ def test_absolute_slot_vectors_include_local_date_budget_reviews_and_position(ca
 def test_portable_two_phase_selection_vectors(case):
     groups = {g["id"]: ReviewGroup(**g) for g in case["groups"]}
     courses = {c["id"]: Course(**c) for c in case["courses"]}
+    def instant(value):
+        return None if value is None else datetime.fromtimestamp(value, timezone.utc).replace(tzinfo=None)
+
     candidates = [planning.Candidate(
-        Question(id=c["id"]), courses[c["course_id"]],
-        QuestionState(due=datetime.fromtimestamp(c["due_unix"], timezone.utc).replace(tzinfo=None)
-                      if c["due_unix"] is not None else None),
-        c["is_new"], c["retrievability"]) for c in case["candidates"]]
+        Question(id=c["id"]), courses[c["course_id"]], QuestionState(due=instant(c["due_unix"])),
+        c["is_new"], c["retrievability"], instant(c.get("last_review_unix"))) for c in case["candidates"]]
     chosen = planning.select_candidates(candidates, groups, case["budget"], case["new_budget"], case["absolute_slot"],
-                                        case["selection_version"])
+                                        case["selection_version"], instant(case.get("now_unix")))
     assert [c.question.id for c in chosen] == case["expected_question_ids"]
     assert dict(Counter(c.course.review_group_id for c in chosen)) == {
         int(key): value for key, value in case["expected_group_quotas"].items()}

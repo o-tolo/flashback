@@ -3,6 +3,8 @@
 # @details Reconstruye el estado desde los logs o desde una base heredada hasta su corte inclusivo.
 """Replay cronológico por (reviewed_at, id): el estado se deriva siempre del historial (P2)."""
 
+from datetime import datetime
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -60,6 +62,27 @@ def replay_logs(logs, scheduler: Scheduler, state: CardState | None = None) -> C
 def logs_for(session: Session, question_id: str) -> list[ReviewLog]:
     return list(session.scalars(select(ReviewLog).where(
         ReviewLog.question_id == question_id).order_by(ReviewLog.reviewed_at, ReviewLog.id)))
+
+
+## @brief Deriva del historial el desbloqueo y el último resultado de una pregunta (GRAFO.md §8.1, §8.4).
+# @details `unlocked_at` es el instante del PRIMER acierto y es monótono: no se revierte aunque después se falle.
+# `last_correct` es el resultado de la última respuesta, en orden `(reviewed_at, id)`.
+# @param logs Historial de una pregunta en orden canónico, como lo entrega `logs_for`.
+# @return Tupla `(unlocked_at, last_correct)`; `(None, None)` si no hay respuestas.
+def unlock_progress(logs) -> tuple[datetime | None, bool | None]:
+    unlocked_at = next((log.reviewed_at for log in logs if log.correct), None)
+    return unlocked_at, (bool(logs[-1].correct) if logs else None)
+
+
+## @brief Reconstruye todo el estado derivado de una pregunta desde su historial: FSRS, desbloqueo y último resultado.
+# @param session Sesión desde la que se leen los logs.
+# @param row Fila `QuestionState` que se actualiza (el llamador confirma).
+# @param scheduler Planificador FSRS que reproduce las transiciones.
+def apply_progress(session: Session, row: QuestionState, scheduler: Scheduler) -> None:
+    logs = logs_for(session, row.question_id)
+    for key, value in vars(replay_logs(logs, scheduler)).items():
+        setattr(row, key, value)
+    row.unlocked_at, row.last_correct = unlock_progress(logs)
 
 
 ## @brief Conserva como checkpoint el progreso heredado que el historial no reproduce.

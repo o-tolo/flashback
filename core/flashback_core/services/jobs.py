@@ -183,8 +183,26 @@ def fail(session: Session, job_id: int, worker_id: str, settings: Settings, *,
         job.status, job.error = "failed", "cancelado"
     elif build is not None and job.status == "failed" and build.status != "ready":
         build.status, build.error, build.finished_at = "failed", f"{job.step}: {job.error}", utcnow()
+    if job.status == "failed":
+        settle_failed_questions(session, job, settings)
     session.commit()
     return job
+
+
+def settle_failed_questions(session: Session, job: Job, settings: Settings, retire: bool = True) -> None:
+    """Un trabajo de preguntas que se rinde no puede dejar a sus hermanas esperando una verificación que ya no llegará.
+
+    Una corrección que agota sus intentos retira su pregunta (como `unfixable`; `retire=False` en un conflicto de resultado,
+    donde la pregunta ya cambió por otra vía); después se verifica lo que quedó esperando en el fragmento.
+    """
+    if job.type not in ("node_question", "fix_question"):
+        return
+    from .verification import flush_waiting_questions, retire_failed_fix
+    session.flush()  # el estado `failed` del trabajo debe ser visible: un trabajo fallido ya no genera nada
+    if job.type == "fix_question" and retire:
+        retire_failed_fix(session, job)
+        session.flush()
+    flush_waiting_questions(session, settings)
 
 
 def accept_result(session: Session, job_id: int, worker_id: str) -> Job | None:

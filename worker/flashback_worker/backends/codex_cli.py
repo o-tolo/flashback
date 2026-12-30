@@ -27,6 +27,10 @@ def usage_limit_wait(message, now=None):
     hour = int(found.group(1)) % 12 + (12 if found.group(3).upper() == "PM" else 0)
     target = now.replace(hour=hour, minute=int(found.group(2)), second=0, microsecond=0)
     if target <= now:
+        # El aviso trunca al minuto y Codex tarda en levantar el límite: si la hora citada pasó hace poco, se reintenta enseguida;
+        # darla por «mañana» dejaba el perfil 12 h en pausa con la cuota ya disponible.
+        if now - target <= timedelta(minutes=15):
+            return 60
         target += timedelta(days=1)
     return int(min(max((target - now).total_seconds() + 30, 60), 12 * 3600))
 
@@ -115,13 +119,44 @@ def _diagnostics(events, errors, limit=12, watch=None):
             f"registro={' | '.join(tail) or 'vacío'}")
 
 
+def cacheable_schema(schema):
+    """Esquema que se entrega a Codex: sin los identificadores propios de cada trabajo.
+
+    Codex inserta el esquema de salida antes del contenido del mensaje, así que un esquema distinto en cada llamada impide reutilizar la caché del prompt
+    (los ~12k tokens fijos). `fix_question`, `node_question`, `link_parents` y `adopt_stub` llevan en el esquema la lista de ids del lote
+    (`enum`) y el tamaño del lote (`maxItems`), de modo que cada trabajo es único: se midió 0-1 % de tokens cacheados frente a 68-80 % en los
+    trabajos con esquema fijo. Aquí los `enum` de identificadores pasan a «cadena no vacía» y se quita el `maxItems` de los arrays que los
+    contienen. El Worker sigue validando la salida con el esquema exacto del trabajo (los ids siguen siendo obligatorios y se comprueban allí).
+    """
+    def has_ids(node):
+        if isinstance(node, dict):
+            values = node.get("enum")
+            if isinstance(values, list) and values and all(isinstance(v, str) for v in values) and any(len(v) >= 16 for v in values):
+                return True
+            return any(has_ids(v) for v in node.values())
+        return isinstance(node, list) and any(has_ids(v) for v in node)
+
+    def convert(node):
+        if isinstance(node, list):
+            return [convert(v) for v in node]
+        if not isinstance(node, dict):
+            return node
+        if has_ids({"enum": node.get("enum")}):
+            return {"type": "string", "minLength": 1}
+        result = {k: convert(v) for k, v in node.items()}
+        if result.get("type") == "array" and "items" in node and has_ids(node["items"]):
+            result.pop("maxItems", None)
+        return result
+    return convert(schema)
+
+
 class CodexCLIBackend(LLMBackend):
     # Proveedor propio con el mismo inicio de sesión de ChatGPT, pero por HTTP/SSE en lugar de websocket.
     HTTP_PROVIDER = "flashback-chatgpt"
     HTTP_BASE_URL = "https://chatgpt.com/backend-api/codex"
 
     def __init__(self, model, timeout_s=300, context_size=128000, executable="codex", effort="",
-                 transport="default", stream_idle_timeout_s=60, runaway_whitespace=200, runaway_retries=2):
+                 transport="default", stream_idle_timeout_s=60, runaway_whitespace=200, runaway_retries=2, workdir=""):
         if int(runaway_whitespace) < 0 or int(runaway_retries) < 0:
             raise ValueError("runaway_whitespace y runaway_retries no pueden ser negativos")
         self.runaway_whitespace, self.runaway_retries = int(runaway_whitespace), int(runaway_retries)
@@ -137,6 +172,18 @@ class CodexCLIBackend(LLMBackend):
         if effort and effort not in ("minimal", "low", "medium", "high", "xhigh"):
             raise ValueError("effort debe ser minimal, low, medium, high o xhigh")
         self.effort = effort
+        # Directorio de trabajo de codex. Con uno fijo el contexto inicial del prompt es idéntico entre llamadas y el servidor sirve
+        # desde su caché casi todo el prefijo fijo (≈ 12k tokens, mucho más baratos en cuota). `random` crea uno nuevo por llamada.
+        self.workdir = str(workdir or "")
+        if self.workdir != "random" and not self.workdir:
+            self.workdir = str(Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "flashback" / "codex-cwd")
+
+    def _working_directory(self, fallback):
+        """Directorio fijo (vacío, creado si falta) o el temporal de la llamada si workdir=random."""
+        if self.workdir == "random":
+            return fallback
+        Path(self.workdir).mkdir(parents=True, exist_ok=True)
+        return self.workdir
 
     def health(self):
         try:
@@ -187,7 +234,7 @@ class CodexCLIBackend(LLMBackend):
         with tempfile.TemporaryDirectory(prefix="flashback-codex-") as directory:
             root = Path(directory)
             schema_path, output_path = root / "schema.json", root / "result.json"
-            schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+            schema_path.write_text(json.dumps(cacheable_schema(schema), ensure_ascii=False), encoding="utf-8")
             prompt = "\n\n".join(f"[{message['role']}]\n{message['content']}" for message in messages)
             command = [self.executable, "-a", "never", "exec", "--sandbox", "read-only", "--model", self.model,
                        *self._transport_args(),
@@ -205,7 +252,7 @@ class CodexCLIBackend(LLMBackend):
                 # El registro de codex se conserva en un temporal para explicar cuelgues y fallos.
                 default_log = "info,codex_api::sse::responses=trace" if watch is not None else "info"
                 env = {**os.environ, "RUST_LOG": os.environ.get("CODEX_RUST_LOG", default_log)}
-                process = subprocess.Popen(command, cwd=directory, stdin=prompt_file, stdout=events, stderr=errors,
+                process = subprocess.Popen(command, cwd=self._working_directory(directory), stdin=prompt_file, stdout=events, stderr=errors,
                                            env=env, start_new_session=True)
                 last_check = 0.0
                 try:
@@ -238,7 +285,7 @@ class CodexCLIBackend(LLMBackend):
                     except (OSError, ValueError, UnicodeError, ValidationError) as exc:
                         raise RuntimeError("codex exec devolvió una salida JSON inválida") from exc
                     events.seek(0)
-                    tokens_in = tokens_out = 0
+                    tokens_in = tokens_out = tokens_cached = tokens_reasoning = 0
                     for line in events:
                         try:
                             event = json.loads(line)
@@ -246,10 +293,12 @@ class CodexCLIBackend(LLMBackend):
                                 usage = event.get("usage") or {}
                                 tokens_in = int(usage.get("input_tokens") or 0)
                                 tokens_out = int(usage.get("output_tokens") or 0)
+                                tokens_cached = int(usage.get("cached_input_tokens") or 0)
+                                tokens_reasoning = int(usage.get("reasoning_output_tokens") or 0)
                         except (ValueError, TypeError, AttributeError):
                             continue
                     on_progress(tokens_out, tokens_out / max(time.monotonic() - start, 0.001))
-                    return ChatResult(result, "stop", tokens_in, tokens_out)
+                    return ChatResult(result, "stop", tokens_in, tokens_out, tokens_cached, tokens_reasoning)
                 finally:
                     if process.poll() is None:
                         try:

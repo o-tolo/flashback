@@ -102,6 +102,62 @@ def weighted_group_at(weights: dict[int, float], index: int) -> int:
     return chosen
 
 
+## @brief Versión de selección que añade el enfriamiento de 24 h sobre el grafo de v3.
+SELECTION_V4 = "weighted-finish-v4"
+## @brief Versiones que aplican el bloqueo por prerrequisitos y la propagación del fallo (GRAFO.md §8).
+GRAPH_SELECTIONS = ("weighted-finish-v3", SELECTION_V4)
+## @brief Tiempo mínimo entre dos respuestas de la misma pregunta antes de que vuelva a salir con prioridad normal (v4).
+# @details Un acierto ya se programa a ≥ 1 día; el enfriamiento afecta sobre todo a los fallos (FSRS los vuelve a vencer a los
+# 10 minutos) y a los padres vencidos por propagación. Es una ventana deslizante desde `last_review`, no un día natural.
+COOLDOWN = timedelta(hours=24)
+
+
+## @brief Datos mínimos de una pregunta publicada para decidir su bloqueo y la propagación del fallo (weighted-finish-v3).
+# @details Es la misma información que recibe la app en el feed (`prerequisite_question_ids`, `unlocked_at`, `last_correct`,
+# `last_review`), de modo que Core y móvil aplican las reglas sobre los mismos datos y el mismo algoritmo.
+@dataclass
+class Gate:
+    id: str
+    ## @brief True si es una pregunta nueva: state=new, reps=0 y sin last_review.
+    is_new: bool
+    ## @brief Último repaso canónico (o provisional) de la pregunta, o None.
+    last_review: datetime | None
+    ## @brief Primer acierto, o None. Es monótono: una vez fijado no se vuelve a bloquear.
+    unlocked_at: datetime | None
+    ## @brief Resultado de la última respuesta, o None si no hay.
+    last_correct: bool | None
+    ## @brief Ids de las preguntas activas de las que depende (ya aplanados por el Core).
+    prerequisites: list[str]
+
+
+## @brief Preguntas NUEVAS bloqueadas: alguna de sus preguntas prerrequisito aún no se ha acertado nunca (GRAFO.md §8.1).
+# @details Solo afecta a las nuevas: una pregunta ya contestada estuvo desbloqueada. Un prerrequisito que no está entre las
+# preguntas publicadas (retirada, suspendida o ausente de la réplica) no bloquea.
+# @param gates Mapa id → Gate de todas las preguntas publicadas.
+# @return Conjunto de ids bloqueados.
+def blocked_new(gates: dict[str, Gate]) -> set[str]:
+    return {g.id for g in gates.values()
+            if g.is_new and any(p in gates and gates[p].unlocked_at is None for p in g.prerequisites)}
+
+
+## @brief Padres inmediatos que se consideran vencidos porque su hijo falló después de repasarlos (GRAFO.md §8.4).
+# @details Un hijo cuya última respuesta fue incorrecta marca como vencido a cada uno de sus prerrequisitos (solo el inmediato,
+# nunca abuelos) mientras el padre no se haya repasado después: `padre.last_review` ausente o anterior a `hijo.last_review`.
+# Un padre nuevo no cuenta (no se ha estrenado) y FSRS no cambia: solo se vuelve elegible aunque su `due` sea futuro.
+# @param gates Mapa id → Gate de todas las preguntas publicadas.
+# @return Conjunto de ids de padres vencidos por propagación.
+def failure_due(gates: dict[str, Gate]) -> set[str]:
+    due = set()
+    for child in gates.values():
+        if child.last_correct is not False or child.last_review is None:
+            continue
+        for parent_id in child.prerequisites:
+            parent = gates.get(parent_id)
+            if parent is not None and not parent.is_new and (parent.last_review is None or child.last_review > parent.last_review):
+                due.add(parent_id)
+    return due
+
+
 ## @brief Agrupa una pregunta elegible con su asignatura, estado y prioridad de recuerdo.
 # @details build_daily_plan crea estas candidatas y select_candidates las ordena.
 # @note Conserva referencias ORM de la sesión de origen sin validar ni copiar las entidades.
@@ -118,13 +174,15 @@ class Candidate:
     ## @brief Guarda la probabilidad de recuerdo estimada (0 a 1, sin unidades), o None para una nueva.
     # @details Un valor menor tiene prioridad; select_candidates trata None como 1 al ordenar.
     retrievability: float | None
+    ## @brief Instante (UTC sin tzinfo) del último repaso; en v4 decide si la pregunta está enfriada. None si no se ha repasado.
+    last_review: datetime | None = None
 
 
 ## @brief Calcula la clave de desempate de una candidata según la versión de selección.
 # @details v2 usa el SHA-256 hexadecimal del UUID textual (UTF-8), que mezcla asignaturas sin
 # depender de ningún ID de curso; v1 conserva course.id. En ambos casos question.id es el último desempate.
 # @param candidate Candidata cuyo desempate se calcula.
-# @param selection_version weighted-finish-v1 o weighted-finish-v2.
+# @param selection_version weighted-finish-v1 o posterior (v2, v3 y v4 comparten desempate).
 # @return Tupla comparable que sigue a (recuerdo, due) en el orden de selección.
 def tiebreak_key(candidate, selection_version):
     if selection_version == "weighted-finish-v1":
@@ -132,35 +190,54 @@ def tiebreak_key(candidate, selection_version):
     return (hashlib.sha256(candidate.question.id.encode("utf-8")).hexdigest(), candidate.question.id)
 
 
+## @brief Indica si una candidata está enfriada: se repasó hace menos de COOLDOWN (solo v4; las nuevas nunca lo están).
+# @param candidate Candidata a comprobar.
+# @param now Instante de referencia, UTC sin tzinfo, como `last_review`.
+# @return True si no es nueva y su último repaso es posterior a now - COOLDOWN.
+def is_cooled(candidate, now):
+    return not candidate.is_new and candidate.last_review is not None and now - candidate.last_review < COOLDOWN
+
+
 ## @brief Selecciona repasos y después nuevas con cupos, pesos y desempates reproducibles.
 # @details Reparte cada fase entre los grupos con candidatas restantes usando
 # weighted_group_at en absolute_slot + len(selected). Conserva la posición global
 # y la alternancia de asignaturas entre fases; retira los grupos que se vacían.
 # Los repasos pueden consumir todo budget antes de llegar a las nuevas.
+# En weighted-finish-v4 hay una tercera fase: las candidatas enfriadas (repasadas hace menos de COOLDOWN) no compiten con
+# los repasos ni con las nuevas, solo rellenan lo que queda de budget; dentro de cada grupo salen de la repasada hace más
+# tiempo a la más reciente (el reparto entre grupos sigue los pesos, como en las demás fases).
 # @param candidates Colección de Candidate recorrible dos veces, con fechas UTC sin tzinfo.
 # @param groups Mapa que contiene todos los review_group_id de las candidatas y sus
 # objetos con weight finito y positivo; la habilitación debe estar filtrada previamente.
 # @param budget Máximo entero no negativo de candidatas, entre repasos y nuevas.
 # @param new_budget Máximo entero no negativo de nuevas seleccionables en esta llamada.
 # @param absolute_slot Posición inicial entera no negativa en la mezcla de grupos.
-# @param selection_version Versión del algoritmo; fija el último desempate (véase tiebreak_key).
+# @param selection_version Versión del algoritmo; fija el último desempate (véase tiebreak_key) y, en v4, el enfriamiento.
+# @param now Instante de referencia UTC sin tzinfo; obligatorio en v4 para calcular el enfriamiento, ignorado en v1–v3.
 # @return Lista ordenada de Candidate, con hasta budget elementos y hasta new_budget
 # nuevas; budget=0 devuelve una lista vacía.
 # @exception KeyError Si falta en groups el grupo de alguna candidata que participa.
-# @exception ValueError Si un peso activo no puede convertirse a Fraction.
+# @exception ValueError Si un peso activo no puede convertirse a Fraction o si v4 se invoca sin now.
 # @exception ZeroDivisionError Si pesos nulos incumplen el contrato del reparto.
 # @exception TypeError Si los vencimientos comparados mezclan fechas con y sin tzinfo.
 # @note Devuelve las referencias originales sin modificar las entidades ni registrar consumo.
 def select_candidates(candidates, groups, budget, new_budget, absolute_slot,
-                      selection_version="weighted-finish-v2"):
+                      selection_version="weighted-finish-v2", now=None):
+    cooling = selection_version == SELECTION_V4
+    if cooling and now is None:
+        raise ValueError("weighted-finish-v4 necesita now para calcular el enfriamiento")
+    cooled = {c.question.id for c in candidates if cooling and is_cooled(c, now)}
     selected = []
-    # Recordamos en last_course la última asignatura de cada grupo durante ambas fases.
+    # Recordamos en last_course la última asignatura de cada grupo durante todas las fases.
     last_course = {}
-    for is_new in (False, True):
+    for phase in (("review", "new", "cooled") if cooling else ("review", "new")):
+        is_new = phase == "new"
         # Agrupamos en pools las candidatas de esta fase por review_group_id.
         pools = {}
         for candidate in candidates:
-            if candidate.is_new == is_new:
+            in_phase = (candidate.question.id in cooled) if phase == "cooled" else (
+                candidate.is_new == is_new and candidate.question.id not in cooled)
+            if in_phase:
                 pools.setdefault(candidate.course.review_group_id, []).append(candidate)
         while pools and len(selected) < budget and (not is_new or new_budget > 0):
             # Elegimos group_id con los pesos de los grupos aún disponibles.
@@ -168,11 +245,15 @@ def select_candidates(candidates, groups, budget, new_budget, absolute_slot,
             pool = pools[group_id]
             # Excluimos la última asignatura si quedan alternativas; si no, reutilizamos pool.
             alternatives = [c for c in pool if c.course.id != last_course.get(group_id)] or pool
-            # Ordenamos por recuerdo, due y desempate de la versión (v2: hash del UUID).
-            # Tratamos el recuerdo None como 1 y due ausente como datetime.max.
-            chosen = min(alternatives, key=lambda c: (
-                c.retrievability if c.retrievability is not None else 1,
-                c.state.due or datetime.max, *tiebreak_key(c, selection_version)))
+            if phase == "cooled":
+                # Dentro del grupo, las enfriadas salen de la repasada hace más tiempo a la más reciente; a igualdad, desempate de la versión.
+                chosen = min(alternatives, key=lambda c: (c.last_review, *tiebreak_key(c, selection_version)))
+            else:
+                # Ordenamos por recuerdo, due y desempate de la versión (v2+: hash del UUID).
+                # Tratamos el recuerdo None como 1 y due ausente como datetime.max.
+                chosen = min(alternatives, key=lambda c: (
+                    c.retrievability if c.retrievability is not None else 1,
+                    c.state.due or datetime.max, *tiebreak_key(c, selection_version)))
             selected.append(chosen)
             pool.remove(chosen)
             last_course[group_id] = chosen.course.id
@@ -240,30 +321,39 @@ def build_daily_plan(session: Session, settings, scheduler, *, now=None, limit=1
                 (manual or groups[c.review_group_id].enabled)}
     # Quitamos tzinfo en naive_now para comparar con las fechas UTC persistidas.
     naive_now = now.replace(tzinfo=None)
-    # Reunimos las preguntas cuyo curso, contenido, estado y vencimiento permiten seleccionarlas.
-    candidates = []
+    # Reunimos las preguntas publicables (contenido y estado válidos) de todas las asignaturas: el bloqueo y la propagación
+    # del fallo (v3) dependen de preguntas que pueden ser de otra asignatura o de un grupo deshabilitado.
+    published = []
     for question, state in session.execute(select(Question, QuestionState).join(
         QuestionState, QuestionState.question_id == Question.id).where(Question.status == "active", Question.type == "mcq")):
-        if question.course_id not in eligible or not is_valid_mcq(question.payload, settings):
+        if is_valid_mcq(question.payload, settings) and review_state_is_valid(state):
+            published.append((question, state, state.state == "new" and state.reps == 0 and state.last_review is None))
+    blocked, propagated = set(), set()
+    if settings.selection_version in GRAPH_SELECTIONS:
+        gates = {q.id: Gate(q.id, new, s.last_review, s.unlocked_at, s.last_correct, list(q.prerequisites or []))
+                 for q, s, new in published}
+        blocked, propagated = blocked_new(gates), failure_due(gates)
+    # Filtramos por curso, bloqueo y vencimiento las que pueden seleccionarse.
+    candidates = []
+    for question, state, is_new in published:
+        if question.course_id not in eligible or question.id in blocked:
             continue
-        if not review_state_is_valid(state):
+        # Un padre vencido por propagación del fallo es elegible aunque su due sea futuro; una nueva con due futuro no.
+        if state.due is not None and state.due > naive_now and (is_new or question.id not in propagated):
             continue
-        if state.due is not None and state.due > naive_now:
-            continue
-        is_new = state.state == "new" and state.reps == 0 and state.last_review is None
-        if not is_new and (state.due is None or state.due > naive_now):
+        if not is_new and state.due is None:
             continue
         # Calculamos elapsed desde last_review en días de 86400 segundos, con mínimo cero.
         elapsed = max(0.0, (naive_now - state.last_review).total_seconds() / 86400) if state.last_review else 0.0
         # Estimamos r solo para las conocidas; las nuevas conservan None.
         r = None if is_new else scheduler.retrievability(state.stability, elapsed)
-        candidates.append(Candidate(question, eligible[question.course_id], state, is_new, r))
+        candidates.append(Candidate(question, eligible[question.course_id], state, is_new, r, state.last_review))
     day, reviews, new = daily_usage(session, settings, now)
     # Restamos el consumo global a ambos cupos y acotamos los remanentes a cero.
     budget = max(0, settings.daily_question_budget - reviews)
     new_budget = max(0, settings.new_questions_per_day - new)
     chosen = select_candidates(candidates, groups, min(limit, budget), new_budget,
-                               day.toordinal() + reviews, settings.selection_version)
+                               day.toordinal() + reviews, settings.selection_version, naive_now)
     return {"candidates": chosen, "generated_at": now, "local_date": day,
             "timezone": settings.user_timezone, "reviews_today": reviews, "new_answered_today": new,
             "daily_budget_remaining": budget, "new_budget_remaining": new_budget,

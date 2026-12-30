@@ -277,6 +277,7 @@ private fun connectionBadge(data: Dashboard, phase: String): Pair<String, String
                 PrimaryButton("Siguiente", { vm.advance(session) }, enabled = !busy)
             } else {
                 Eyebrow(if (item.isNew) "Una idea nueva" else "Vamos a recordarlo", color = fb.accent)
+                item.question.attention?.let { Badge(Planning.attentionText(it), "warn", Modifier.semantics { contentDescription = Planning.attentionText(it) }) }
                 Markdown(item.question.payload.statement, Modifier.fillMaxWidth(), serif = true, sizeSp = 23f)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item.options.forEachIndexed { index, option ->

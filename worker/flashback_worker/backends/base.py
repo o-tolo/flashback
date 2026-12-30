@@ -9,6 +9,8 @@ class ChatResult:
     finish_reason: str | None = None
     tokens_in: int = 0
     tokens_out: int = 0
+    tokens_cached: int = 0      # parte de tokens_in servida desde la caché del prompt (Codex la informa; mucho más barata)
+    tokens_reasoning: int = 0   # parte de tokens_out dedicada a razonar
 
 
 class Cancelled(Exception):

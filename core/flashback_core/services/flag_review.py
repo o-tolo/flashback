@@ -43,7 +43,7 @@ def force_flag_batch(session, settings):
                                                    Job.status.in_(("pending", "claimed", "failed")),
                                                    Job.invalidated_at.is_(None))):
         if running.type == "fix_question" and running.payload.get("origin") == "flag":
-            open_questions.add(running.payload["question"]["id"])
+            open_questions.update(q["id"] for q in running.payload["questions"])
         elif running.type == "verify_questions" and running.payload.get("flag_fix"):
             open_questions.update(q["id"] for q in running.payload["questions"])
     selected, questions = [], {}
@@ -112,8 +112,8 @@ def process_flag_review(session, job, output, settings, embedder, run):
         else:
             fix = Job(type="fix_question", profile="generate", course_id=question.course_id, chunk_id=chunk.id,
                       parent_job_id=job.id, priority=settings.priority_manual,
-                      payload={"fragment": fragment(chunk), "question": question_input(question),
-                               "category": item["c"], "round": 0, "origin": "flag"})
+                      payload={"fragment": fragment(chunk), "questions": [{**question_input(question), "category": item["c"]}],
+                               "verifier_note": output["journal_entry"], "round": 0, "origin": "flag"})
             session.add(fix)
             session.flush()
             outcomes["fix_jobs"].append(fix.id)

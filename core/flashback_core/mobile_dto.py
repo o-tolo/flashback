@@ -50,6 +50,12 @@ class StateDTO(BaseModel):
     ## @brief Indica el último repaso canónico en UTC, o None antes de responder.
     # @details Sirve de referencia para calcular los días transcurridos y la recuperabilidad.
     last_review: datetime | None
+    ## @brief Indica el instante UTC del primer acierto, o None si nunca se acertó (G7, selección v3).
+    # @details Es monótono: no se revierte aunque después se falle. Desbloquea a las preguntas que dependen de esta.
+    unlocked_at: datetime | None = None
+    ## @brief Indica si la última respuesta canónica fue correcta, o None si no hay respuestas (G7).
+    # @details Con `last_review` permite propagar un fallo al padre inmediato (selección v3).
+    last_correct: bool | None = None
 
 
 ## @brief Publica los datos de una asignatura para reemplazar su réplica móvil.
@@ -115,6 +121,12 @@ class QuestionDTO(BaseModel):
     status: Literal["active"]
     ## @brief Aporta el estado FSRS canónico para seleccionar candidatas.
     state: StateDTO
+    ## @brief Lista las preguntas activas de las que depende esta (prerrequisitos efectivos, ya aplanados) (G7).
+    # @details Una nueva queda bloqueada mientras alguna no tenga `state.unlocked_at`. Un id que no esté en la réplica se trata
+    # como desbloqueado. La app no conoce el grafo: solo estos ids.
+    prerequisite_question_ids: list[str] = []
+    ## @brief Etiqueta «estate atento»: `inferred` o `external` (padre sin cita textual) o `conflict` (nodo en contradicción).
+    attention: Literal["inferred", "external", "conflict"] | None = None
 
 
 ## @brief Publica una versión completa de una entidad o su baja de la réplica.
@@ -169,7 +181,9 @@ class PlanningParameters(BaseModel):
     # el contenido debe aportar suficientes distractores válidos.
     distractors_shown: int
     ## @brief Identifica las reglas deterministas de selección de candidatas.
-    # @details v1 anuncia weighted-finish-v2 (o v1 si se configura): reparto por eventos racionales, prioridad de repasos y desempates.
+    # @details v1 anuncia weighted-finish-v4 (o v1/v2/v3 si se configura): reparto por eventos racionales, prioridad de repasos y
+    # desempates; v3 añade el bloqueo por prerrequisitos y la propagación del fallo al padre inmediato; v4 añade el
+    # enfriamiento de 24 h (lo repasado hace menos solo rellena al final de la cola).
     selection_version: str
     ## @brief Desactiva la reprogramación FSRS persistente sin conexión.
     # @details Solo admite False; el cliente registra respuestas pendientes y recibe el estado canónico del Core.

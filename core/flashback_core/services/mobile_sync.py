@@ -160,6 +160,7 @@ def project_record(row, settings: Settings) -> SyncRecord:
         if not deleted:
             data["state"]["due"] = _utc(data["state"]["due"])
             data["state"]["last_review"] = _utc(data["state"]["last_review"])
+            data["state"]["unlocked_at"] = _utc(data["state"].get("unlocked_at"))
     elif not deleted:
         for key in ("created_at", "updated_at"):
             data[key] = _utc(data[key])

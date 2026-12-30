@@ -1,0 +1,65 @@
+{% extends "base.html" %}{% block title %}Mapa del grafo{% endblock %}{% block content %}
+<div class="page-head gmap-head"><div><p class="eyebrow">Conocimiento</p><h1>Mapa del grafo</h1></div><p class="lead">Cada punto es un concepto y cada línea un prerrequisito: el concepto que necesita a otro queda unido a él. En «Por niveles» los fundamentos quedan arriba y lo que depende de ellos, más abajo. Clic en un punto para leerlo; rueda para acercar; arrastra el fondo para moverte. Estadísticas en <a href="/ui/graph">Grafo</a>.</p></div>
+<div class="gmap" data-graph-map data-url="/ui/graph/map.json">
+  <div class="gmap-bar" role="search">
+    <label class="gmap-field"><span>Buscar</span><input type="search" data-gmap-search placeholder="nombre o texto del concepto" autocomplete="off"></label>
+    <label class="gmap-field"><span>Asignatura</span><select data-gmap-course><option value="">Todas</option></select></label>
+    <label class="gmap-field gmap-wide"><span>Qué has estudiado</span><select data-gmap-study>
+      <option value="">Todos los conceptos</option>
+      <option value="unlocked">Desbloqueados (acertados al menos una vez)</option>
+      <option value="reviewed">Contestados alguna vez en la app</option>
+      <option value="failed">Falló la última vez</option>
+      <option value="learning">Aprendiendo (contestados, nunca acertados)</option>
+      <option value="available">Listos para estrenar</option>
+      <option value="blocked">Bloqueados (esperan un prerrequisito)</option>
+      <option value="none">Sin pregunta activa</option></select></label>
+    <label class="gmap-field"><span>Disposición</span><select data-gmap-layout><option value="levels">Por niveles (jerarquía)</option><option value="force">Libre (por fuerzas)</option></select></label>
+    <button type="button" class="button secondary" data-gmap-fit>Ver todo</button>
+    <button type="button" class="button secondary" data-gmap-reset>Restablecer</button>
+  </div>
+  <p class="gmap-status" data-gmap-status aria-live="polite">Cargando el grafo…</p>
+  <div class="gmap-body">
+    <div class="gmap-stage"><canvas data-gmap-canvas tabindex="0" role="img" aria-label="Mapa de conceptos y prerrequisitos. Usa la lista de resultados o el panel para leer cada concepto."></canvas>
+      <p class="gmap-hint" data-gmap-hint>Cargando el grafo…</p>
+      <ul class="gmap-legend" data-gmap-legend aria-label="Leyenda"></ul></div>
+    <aside class="gmap-side">
+      <div class="gmap-tabs" role="tablist">
+        <button type="button" role="tab" data-gmap-tab="concept" aria-selected="true">Concepto</button>
+        <button type="button" role="tab" data-gmap-tab="filters" aria-selected="false">Filtros</button>
+        <button type="button" role="tab" data-gmap-tab="list" aria-selected="false">Lista</button>
+      </div>
+      <section data-gmap-panel="concept" aria-live="polite">
+        <div data-gmap-detail><p class="empty">Selecciona un concepto del mapa o de la lista para leerlo aquí.</p></div>
+        <p class="gmap-keys">Para recorrerlo con el teclado, con el mapa seleccionado: <kbd>↑</kbd> un prerrequisito, <kbd>↓</kbd> un concepto que lo necesita, <kbd>←</kbd> <kbd>→</kbd> el vecino del mismo nivel, <kbd>Esc</kbd> deselecciona.</p>
+      </section>
+      <section data-gmap-panel="filters" hidden>
+        <h3 class="gmap-sec">Qué conceptos se ven</h3>
+        <label class="gmap-check"><input type="checkbox" data-gmap-orphans> Conceptos sin enlaces</label>
+        <p class="gmap-help">Conceptos que no necesitan a nadie ni los necesita nadie: no forman parte de la jerarquía, por eso empiezan ocultos.</p>
+        <label class="gmap-check"><input type="checkbox" data-gmap-stubs checked> Sin definir</label>
+        <p class="gmap-help">Conceptos que otros citan como prerrequisito pero aún no tienen definición ni pregunta (punto de trazo discontinuo).</p>
+        <label class="gmap-check"><input type="checkbox" data-gmap-candidates> Candidatos</label>
+        <p class="gmap-help">Conceptos propuestos que aún no ha confirmado la verificación.</p>
+        <h3 class="gmap-sec">Niveles de la jerarquía</h3>
+        <div class="gmap-pair"><label class="gmap-field"><span>Desde</span><select data-gmap-level-from></select></label><label class="gmap-field"><span>Hasta</span><select data-gmap-level-to></select></label></div>
+        <p class="gmap-help">Nivel 0 = fundamentos: no necesitan saber nada antes. Cada concepto está un nivel por debajo del más profundo de sus prerrequisitos, así que un concepto de nivel 3 depende (directa o indirectamente) de una cadena de 3 conceptos anteriores.</p>
+        <h3 class="gmap-sec">Colores y etiquetas</h3>
+        <label class="gmap-field"><span>Color por</span><select data-gmap-color><option value="study">Estado de estudio</option><option value="level">Nivel</option><option value="course">Asignatura</option><option value="type">Tipo de concepto</option><option value="question">Estado de la pregunta</option></select></label>
+        <p class="gmap-help" data-gmap-color-help></p>
+        <label class="gmap-field"><span>Etiquetas</span><select data-gmap-labels><option value="auto">Según el zoom</option><option value="all">Todas</option><option value="none">Ninguna</option></select></label>
+        <h3 class="gmap-sec">Resaltado</h3>
+        <label class="gmap-check"><input type="checkbox" data-gmap-chain checked> Resaltar toda la cadena</label>
+        <p class="gmap-help">Al elegir un concepto se iluminan todos los que necesita (hacia arriba) y todos los que dependen de él (hacia abajo); el resto se atenúa. Sin marcar, solo sus vecinos directos.</p>
+        <label class="gmap-check"><input type="checkbox" data-gmap-soft> Atenuar en vez de ocultar</label>
+        <p class="gmap-help">Con un filtro de «Qué has estudiado», deja los demás conceptos tenues en su sitio para ver dónde encajan en la jerarquía, en lugar de quitarlos.</p>
+      </section>
+      <section data-gmap-panel="list" hidden>
+        <h2 class="gmap-list-title"><span data-gmap-count>Conceptos</span></h2>
+        <ul class="gmap-list" data-gmap-list></ul>
+      </section>
+    </aside>
+  </div>
+  <noscript><p class="alert">El mapa necesita JavaScript. Los conceptos se pueden revisar en <a href="/ui/graph">Grafo</a> y <a href="/ui/questions">Preguntas</a>.</p></noscript>
+</div>
+<script src="/ui/static/graph_map.js?v={{ asset_v }}" defer></script>
+{% endblock %}

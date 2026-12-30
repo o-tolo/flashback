@@ -53,6 +53,8 @@ def make_session_factory(engine: Engine) -> sessionmaker[Session]:
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     from .services.backup import install_question_events
     install_question_events(factory, engine.flashback_settings)
+    from .services.prerequisites import install_prerequisite_events
+    install_prerequisite_events(factory)
     return factory
 
 
@@ -90,6 +92,8 @@ def create_vec_tables(conn, dim: int) -> None:
     _exec(conn, f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(embedding float[{dim}])")
     _exec(conn, f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_questions USING vec0("
                 f"+question_id TEXT, embedding float[{dim}] distance=cosine)")
+    _exec(conn, f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_nodes USING vec0("
+                f"+node_id TEXT, embedding float[{dim}] distance=cosine)")
 
 
 ## @brief Retira explícitamente los índices vectoriales de preguntas y fragmentos.
@@ -97,7 +101,7 @@ def create_vec_tables(conn, dim: int) -> None:
 # @param conn Conexión SQLAlchemy o sqlite3 sobre la que se ejecutan las sentencias.
 # @note Operación destructiva para vectores; no modifica por sí misma las tablas del dominio.
 def drop_vec_tables(conn) -> None:
-    for name in ("vec_questions", "vec_chunks"):
+    for name in ("vec_questions", "vec_chunks", "vec_nodes"):
         _exec(conn, f"DROP TABLE IF EXISTS {name}")
 
 
@@ -123,5 +127,7 @@ def init_db(engine: Engine, settings: Settings) -> None:
             seed_feed(conn)
         conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_sync_entity_seq ON sync_changes(entity,entity_id,seq)")
         install_triggers(conn)
+        from .sync_schema_v2 import install_triggers as install_triggers_v2
+        install_triggers_v2(conn)  # v2 sustituye los triggers de pregunta y estado (G7)
         from .vector_schema_v1 import install_vector_triggers
         install_vector_triggers(conn)

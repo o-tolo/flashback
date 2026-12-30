@@ -15,6 +15,7 @@ from test_verify_flagged import GOOD, job
 
 @pytest.fixture
 def fake_codex(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))  # el directorio fijo de codex no debe tocar el HOME real
     path = tmp_path / "codex"
     log = tmp_path / "call.json"
     path.write_text('''#!/usr/bin/env python3
@@ -55,7 +56,7 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 21, "outpu
     return path, log
 
 
-def test_invocation_and_valid_worker_result(fake_codex):
+def test_invocation_and_valid_worker_result(fake_codex, tmp_path):
     executable, log = fake_codex
     backend = CodexCLIBackend("economic-model", executable=str(executable))
     core = FakeCore(job())
@@ -71,6 +72,15 @@ def test_invocation_and_valid_worker_result(fake_codex):
     assert args[args.index("--model") + 1] == "economic-model"
     assert args[-1] == "-" and "Pregunta" in call["prompt"]
     assert call["schema"] == job()["output_schema"]
+    assert call["cwd"] == str(tmp_path / "cache" / "flashback" / "codex-cwd") and os.path.isdir(call["cwd"])  # fijo: mantiene la caché del prompt
+
+
+def test_random_workdir_is_removed_after_the_call(fake_codex, tmp_path):
+    executable, log = fake_codex
+    backend = CodexCLIBackend("economic-model", executable=str(executable), workdir="random")
+    core = FakeCore(job())
+    make_worker(core, backend, "verify").run_once()
+    call = json.loads(log.read_text())
     assert "flashback-codex-" in call["cwd"] and not os.path.exists(call["cwd"])
 
 
@@ -214,6 +224,9 @@ def test_usage_limit_wait_is_read_from_the_message():
     assert usage_limit_wait("try again at 11:19 PM.", now) == 5 * 60 + 30
     assert usage_limit_wait("try again at 9:05 AM", now) == (9 * 3600 + 5 * 60 + 24 * 3600 - (23 * 3600 + 14 * 60)) + 30
     assert usage_limit_wait("sin hora", now) == 600
+    just_after = datetime(2026, 11, 16, 17, 9, 31)
+    assert usage_limit_wait("try again at 5:09 PM", just_after) == 60  # la hora citada pasó hace segundos: reintentar pronto
+    assert usage_limit_wait("try again at 5:09 PM", datetime(2026, 11, 16, 17, 30, 0)) == 12 * 3600  # pasó hace rato: es la de mañana
 
 
 def timed(function):
@@ -259,3 +272,32 @@ def test_stream_watch_counts_blank_runs_across_events_and_ignores_other_lines():
     assert watch.blank_run == 12 and "12 espacios" in watch.verdict()
     watch.feed(line("x"))
     assert watch.blank_run == 0 and watch.verdict() is None and watch.summary().startswith("5 fragmentos")
+
+
+def test_cacheable_schema_hides_job_specific_ids():
+    from flashback_worker.backends.codex_cli import cacheable_schema
+    ids = ["3f0c2a1e-8d4b-4c8e-9a6f-1b2c3d4e5f60", "9d1e7b22-5a43-4f0a-8c11-77aa0e6c2b99"]
+    item = {"type": "object", "properties": {"node_id": {"enum": ids}, "kind": {"enum": ["ok", "bad"]}}}
+    schema = {"type": "object", "properties": {"questions": {"type": "array", "minItems": 1, "maxItems": 2, "items": item},
+                                               "other": {"type": "array", "maxItems": 3, "items": {"type": "string"}}}}
+    result = cacheable_schema(schema)
+    assert result["properties"]["questions"]["items"]["properties"]["node_id"] == {"type": "string", "minLength": 1}
+    assert "maxItems" not in result["properties"]["questions"] and result["properties"]["questions"]["minItems"] == 1
+    assert result["properties"]["questions"]["items"]["properties"]["kind"] == {"enum": ["ok", "bad"]}   # los enum de valores fijos se conservan
+    assert result["properties"]["other"]["maxItems"] == 3
+    other = {"type": "object", "properties": {"questions": {"type": "array", "minItems": 1, "maxItems": 5, "items": {**item, "properties": {**item["properties"], "node_id": {"enum": ["aaaaaaaa-0000-4000-8000-000000000000"]}}}}}}
+    assert cacheable_schema(schema) == cacheable_schema(other["properties"]["questions"] and {**other, "properties": {**other["properties"], "other": schema["properties"]["other"]}})
+    assert schema["properties"]["questions"]["maxItems"] == 2   # no se modifica el original
+
+
+def test_codex_receives_cacheable_schema_but_output_is_validated_with_the_exact_one(fake_codex, monkeypatch):
+    executable, log = fake_codex
+    ids = ["3f0c2a1e-8d4b-4c8e-9a6f-1b2c3d4e5f60", "9d1e7b22-5a43-4f0a-8c11-77aa0e6c2b99"]
+    schema = {"type": "object", "additionalProperties": False, "required": ["id"], "properties": {"id": {"enum": ids}}}
+    backend = CodexCLIBackend("m", executable=str(executable))
+    monkeypatch.setenv("FAKE_OUTPUT", json.dumps({"id": ids[1]}))
+    assert backend.chat([{"role": "user", "content": "x"}], schema, {}, False, lambda *a: None, lambda: False).text
+    assert json.loads(log.read_text())["schema"]["properties"]["id"] == {"type": "string", "minLength": 1}   # lo que ve Codex
+    monkeypatch.setenv("FAKE_OUTPUT", json.dumps({"id": "ffffffff-0000-4000-8000-000000000000"}))
+    with pytest.raises(Exception, match="salida JSON inválida"):                           # lo que valida el Worker
+        backend.chat([{"role": "user", "content": "x"}], schema, {}, False, lambda *a: None, lambda: False)

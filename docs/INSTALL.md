@@ -14,10 +14,22 @@ Si `python3` es anterior a 3.12, instala Python 3.12 o posterior con sus módulo
 venv y pip; el instalador también prueba `python3.12`. Se necesitan acceso a los
 paquetes Python y herramientas de compilación si alguna dependencia no ofrece
 un paquete binario para tu arquitectura. El servicio de embeddings corre en CPU
-junto al Core; sus valores predeterminados apuntan a Ollama en
-`http://127.0.0.1:11434` con `jina-embeddings-v5-text-small` y dimensión 1024.
-Configura un servidor y modelo compatibles antes de depender de las búsquedas
-vectoriales; la ausencia del servidor deja embeddings pendientes.
+junto al Core; sus valores predeterminados apuntan a un servidor de formato OpenAI
+en `http://127.0.0.1:11435` con `google/embeddinggemma-2` (Apache-2.0, 768 dimensiones,
+prefijo de similitud simétrica `task: sentence similarity | query: `). El servidor de
+referencia está en `deploy/embedding-server/server.py` (necesita `torch`, `torchvision`,
+`sentence-transformers>=6.1` y `transformers`, en un entorno aparte del Core; descarga
+unos 1,5 GB la primera vez y se ejecuta en float32). Cambiar de modelo o de dimensión exige
+`flashback-core reindex-embeddings` con las nuevas variables `EMBEDDING_*`; la ausencia del
+servidor deja embeddings pendientes sin bloquear el repaso.
+
+**Como servicio de usuario.** `deploy/systemd/flashback-embeddings.service` es la plantilla (`@EMBEDDINGS_DIR@`). Copia `server.py` y un venv con `torch` (CPU), `torchvision`,
+`sentence-transformers`, `fastapi` y `uvicorn` a `~/.local/share/flashback-embeddings/` (`venv/` y `server.py`), renderiza la unidad en `~/.config/systemd/user/` y ejecuta
+`systemctl --user enable --now flashback-embeddings`. La unidad fija `HF_HUB_OFFLINE=1`: la primera vez el modelo debe estar ya en `~/.cache/huggingface` (arranca el servidor una vez sin esa variable para descargarlo).
+
+**Vectorizar tras cambiar de modelo.** `flashback-core reindex-embeddings --embed` vacía los vectores y vectoriza fragmentos y preguntas en lotes de `EMBEDDING_BATCH` (8). Hace falta porque en
+CPU (~2 fragmentos/s) una sola petición con todos los fragmentos de un documento supera `EMBEDDING_TIMEOUT_S` (30 s): el cliente devuelve «sin vector» y esos fragmentos quedaban sin vectorizar
+(sin sus vectores, `link_parents` recupera chunks solo por BM25 y encabezado).
 
 ## Con el instalador
 
@@ -184,3 +196,11 @@ la herramienta de [LLM.md](LLM.md).
 - **Embeddings pendientes:** comprueba URL, API, modelo y dimensión en `core.env`
   y reinicia el Core. Un cambio de modelo o dimensión requiere seguir las
   indicaciones de reindexado de [BACKUP.md](BACKUP.md).
+
+## Actualizar a la versión con grafo de conceptos
+
+1. **Instala primero el APK** y después actualiza el Core: el Core publica `weighted-finish-v4` y un APK anterior lo rechaza (`ProtocolException`; conserva su réplica y sus respuestas).
+2. Haz una copia (`flashback-core backup`) y `flashback-core migrate`: aplica `0009` (tablas del grafo) y `0010` (desbloqueo y prerrequisitos en el feed móvil, que se vuelve a capturar). Los móviles hacen un bootstrap nuevo porque cambia `selection_version`.
+3. Levanta el servidor de embeddings (`deploy/embedding-server/server.py`) y comprueba `EMBEDDING_*` en `core.env`; el grafo necesita `google/embeddinggemma-2` (768 dimensiones). Si cambias de modelo: `flashback-core reindex-embeddings`.
+4. Tras cambiar de modelo de embeddings, `flashback-core reindex-embeddings --embed` (el servidor debe estar arriba).
+5. Para estrenar el grafo sobre apuntes ya ingeridos, sigue [GRAFO.md](GRAFO.md#operar-el-grafo): `graph reset-questions` borra las preguntas anteriores y su historial (con `--course <slug>`, solo los de esa asignatura), así que exige la copia previa y `--yes`.

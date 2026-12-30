@@ -1,0 +1,15 @@
+[Unit]
+Description=Flashback embeddings (google/embeddinggemma-2, CPU)
+After=network.target
+
+[Service]
+Type=simple
+# El modelo se cachea en ~/.cache/huggingface la primera vez; sin red arranca desde la caché.
+Environment=HF_HUB_OFFLINE=1
+Environment=TOKENIZERS_PARALLELISM=false
+ExecStart="@EMBEDDINGS_DIR@/venv/bin/python" "@EMBEDDINGS_DIR@/server.py" --host 127.0.0.1 --port 11435
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
