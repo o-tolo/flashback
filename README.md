@@ -6,6 +6,12 @@ contenido y el historial; la app Android repasa sin conexión y sincroniza con
 La interfaz administrativa se sirve en `/ui/`. El servidor LLM es un proyecto
 separado y no está incluido aquí.
 
+De cada apunte se extraen conceptos con su cita literal y sus prerrequisitos, que
+forman un [grafo de conocimiento](docs/GRAFO.md). La pregunta de un concepto no se
+estrena hasta que se han acertado las de los conceptos que necesita.
+
+![Mapa del grafo por niveles, con datos de demostración](docs/img/mapa-grafo.png)
+
 El repositorio contiene las piezas del plan H0–H8, incluidas las herramientas de
 operación y despliegue de H8. La instalación limpia y las pruebas con el hardware
 y los datos de cada usuario deben verificarse en el entorno de destino; consulta
