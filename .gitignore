@@ -26,3 +26,5 @@ devices.conf
 /deploy/worker-profiles.yaml
 /deploy/worker-profiles.local.yaml
 /deploy/worker-profiles.codex.yaml
+# Conversaciones exportadas con /export
+/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.txt
