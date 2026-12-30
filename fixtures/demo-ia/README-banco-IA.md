@@ -4,7 +4,7 @@ El paquete incluye:
 
 - `flashback-ia-preguntas.json`: 51 preguntas MCQ con respuesta correcta, **cinco distractores**, explicación y UUID estables.
 - `flashback-ia-preguntas.md`: versión legible de todas las preguntas.
-- `apuntes_inteligencia_artificial.md`: copia del Markdown proporcionado (material de referencia).
+- `apuntes_inteligencia_artificial.md`: apuntes de demostración escritos para este repositorio.
 - `importar-preguntas-ia.py`: importador idempotente para **Flashback Core**, sin LLM ni worker.
 
 Distribución: capítulo 1: 7; capítulo 2: 8; capítulo 3: 7; capítulo 4: 6; capítulo 5: 7; capítulo 6: 9; capítulo 7: 5; capítulo 8: 2.
@@ -43,6 +43,4 @@ Si ya tienes una asignatura de demostración con otra fuente, el importador **no
 - Requiere una base de datos migrada (`alembic upgrade head`) y las dependencias del Core, incluida `sqlite-vec`. El propio script **no instala dependencias**.
 - No altera ni resetea estados FSRS de preguntas previamente importadas: al repetirlo, verifica el contenido y omite las existentes.
 - No es una importación HTTP remota: debe ejecutarse **en el servidor donde reside `DATA_DIR`**, con acceso al Core instalado. No lo ejecutes mientras el servidor Core esté escribiendo.
-- No activa la generación automática. El origen de las preguntas es el texto proporcionado; son preguntas de prueba redactadas manualmente, no generadas por el worker.
-- El Markdown contiene referencias relativas a imágenes que no se adjuntaron en este paquete; las preguntas se redactaron para no depender de esas imágenes.
-- La fuente textual mezcla castellano y gallego. Las preguntas se han escrito en castellano preservando los conceptos del documento.
+- No activa la generación automática. Las preguntas son de prueba y no las ha generado el Worker; los apuntes cubren su contenido.
